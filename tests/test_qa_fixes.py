@@ -37,3 +37,32 @@ def test_mjpeg_stream_exits_when_pipeline_stopped():
             pipeline_manager.pipelines.pop(9999, None)
         else:
             pipeline_manager.pipelines[9999] = old
+
+
+def test_register_sensor_marks_test_device_as_simulated():
+    import uuid
+
+    dev_id = f"test-qa-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as client:
+        login = client.post(
+            "/api/auth/login",
+            json={"username": env_settings.admin_username, "password": env_settings.admin_password},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        res = client.post(
+            "/api/sensors",
+            headers=headers,
+            json={"device_id": dev_id, "name": "QA Test Sensor", "zone_name": "default", "is_simulated": False},
+        )
+        assert res.status_code == 201, res.text
+        assert res.json()["is_simulated"] is True
+        # Clean up test record only
+        db = SessionLocal()
+        try:
+            row = db.query(Sensor).filter(Sensor.device_id == dev_id).first()
+            if row:
+                db.delete(row)
+                db.commit()
+        finally:
+            db.close()

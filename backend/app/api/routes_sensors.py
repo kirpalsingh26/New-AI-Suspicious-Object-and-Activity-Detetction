@@ -99,7 +99,10 @@ def list_sensors(_: User = Depends(get_current_user), db: Session = Depends(get_
 def register_sensor(payload: SensorCreate, user: User = Depends(require_roles("admin", "operator")), db: Session = Depends(get_db)):
     if db.query(Sensor).filter(Sensor.device_id == payload.device_id).first():
         raise HTTPException(status_code=400, detail="Sensor device_id already registered")
-    s = Sensor(**payload.model_dump(), status="offline")
+    data = payload.model_dump()
+    if is_test_or_simulated_device(payload.device_id):
+        data["is_simulated"] = True
+    s = Sensor(**data, status="offline")
     db.add(s)
     db.commit()
     db.refresh(s)
