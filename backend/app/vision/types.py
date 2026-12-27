@@ -15,6 +15,9 @@ class FramePacket:
     fps: float = 0.0
     width: int = 0
     height: int = 0
+    media_time_s: float | None = None
+    is_replay: bool = False
+    seek_epoch: int = 0
 
 
 @dataclass

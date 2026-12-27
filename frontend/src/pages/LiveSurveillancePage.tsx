@@ -1,6 +1,7 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { Plus, Trash2, Upload, Video, VideoOff } from 'lucide-react';
 import { Alert, apiFetch, authMediaUrl, Camera, User } from '../api/client';
+import { ABLoopTimeline, PlaybackState } from '../components/ABLoopTimeline';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
 import { Badge, Button, Card, CardHeader, Modal, Toggle } from '../components/ui';
@@ -12,6 +13,7 @@ interface LiveState {
   inference_ms?: number;
   crowd_count?: number;
   last_error?: string;
+  playback?: PlaybackState;
   tracks?: Array<{
     track_id: number;
     class_name: string;
@@ -115,7 +117,7 @@ export function LiveSurveillancePage({ user }: { user: User }) {
       }
     };
     poll();
-    const id = window.setInterval(poll, 1200);
+    const id = window.setInterval(poll, 450);
     return () => window.clearInterval(id);
   }, [selectedId]);
 
@@ -314,6 +316,17 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                   </div>
                 )}
               </div>
+
+              {/* A-B Loop & Trim Timeline (uploaded video files only) */}
+              {selectedCam?.source_type === 'file' && (
+                <ABLoopTimeline
+                  cameraId={selectedCam.id}
+                  playback={liveState?.playback}
+                  onUpdate={(next) =>
+                    setLiveState((prev) => (prev ? { ...prev, playback: next } : prev))
+                  }
+                />
+              )}
 
               {/* Simple Overlay Toggles */}
               <div className="px-5 py-3.5 bg-subtle/50 border-t border-line flex flex-wrap gap-x-6 gap-y-2.5">

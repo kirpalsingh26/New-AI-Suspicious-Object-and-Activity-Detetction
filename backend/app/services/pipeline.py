@@ -79,6 +79,7 @@ class CameraPipeline:
         self.inference_latencies: deque[float] = deque(maxlen=120)
         self.fps: float = 0.0
         self.processed_frames: int = 0
+        self._last_seek_epoch: int = 0
         self._zones_cache: list[dict[str, Any]] = []
         self._zones_loaded_at: float = 0.0
         self._last_db_sync: float = 0.0
@@ -146,6 +147,7 @@ class CameraPipeline:
             "anomaly_score": a.anomaly_score,
             "status": self.capture.status,
             "last_error": self.capture.last_error,
+            "playback": self.capture.timeline_state(),
             "tracks": [
                 {
                     "track_id": t.track_id,
@@ -236,6 +238,11 @@ class CameraPipeline:
             t0 = time.perf_counter()
             frame = pkt.frame
             zones = self._get_zones()
+
+            # On seek or A-B loop wrap, reset tracker so boxes & IDs stay cleanly synced to the jumped frame
+            if pkt.seek_epoch != self._last_seek_epoch:
+                self._last_seek_epoch = pkt.seek_epoch
+                self.tracker = ByteTrackTracker()
 
             # Pipeline order: detect -> track -> pose -> hands/face -> weapon link -> action -> anomaly -> rules -> alerts
             active_detector = self.shared.aerial_detector if self.detector_mode == "aerial" else self.shared.detector
@@ -339,8 +346,8 @@ class CameraPipeline:
 
             self.shared.broadcast_detection(serialized)
 
-            # Persist events/alerts
-            if all_events:
+            # Persist events/alerts ONLY on fresh frames; NEVER duplicate alerts/evidence on loop/replay
+            if all_events and not pkt.is_replay:
                 db = SessionLocal()
                 try:
                     for ev in all_events:

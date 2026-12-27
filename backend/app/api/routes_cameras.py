@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_roles
@@ -122,6 +123,63 @@ def camera_live_state(camera_id: int, _: User = Depends(get_current_user)):
     if not p:
         return {"camera_id": camera_id, "status": "offline", "tracks": [], "weapons": [], "events": []}
     return p.latest_analysis or {"camera_id": camera_id, "status": p.capture.status, "tracks": [], "weapons": [], "events": []}
+
+
+@router.get("/{camera_id}/timeline")
+def camera_timeline(camera_id: int, _: User = Depends(get_current_user)):
+    p = pipeline_manager.pipelines.get(camera_id)
+    if not p:
+        return {"source_type": "unknown", "supports_seek": False, "duration_s": 0, "current_time_s": 0, "paused": False, "loop_enabled": False}
+    return p.capture.timeline_state()
+
+
+class PlaybackRequest(BaseModel):
+    action: str = Field(pattern="^(play|pause|toggle_play|seek|step_prev|step_next|set_loop|clear_loop)$")
+    time_s: float | None = Field(default=None, ge=0.0)
+    loop_enabled: bool | None = None
+    loop_start_s: float | None = Field(default=None, ge=0.0)
+    loop_end_s: float | None = Field(default=None, ge=0.0)
+
+
+@router.post("/{camera_id}/playback")
+def camera_playback(
+    camera_id: int,
+    payload: PlaybackRequest,
+    _: User = Depends(get_current_user),
+):
+    p = pipeline_manager.pipelines.get(camera_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Camera pipeline not running")
+    if p.capture.source_type != "file":
+        raise HTTPException(status_code=400, detail="Playback/A-B loop is only available for uploaded video files.")
+
+    act = payload.action
+    try:
+        if act == "play":
+            return p.capture.set_paused(False)
+        if act == "pause":
+            return p.capture.set_paused(True)
+        if act == "toggle_play":
+            return p.capture.set_paused(not p.capture.paused)
+        if act == "seek":
+            if payload.time_s is None:
+                raise HTTPException(status_code=400, detail="time_s required for seek")
+            return p.capture.seek_seconds(payload.time_s)
+        if act == "step_prev":
+            return p.capture.step_frames(-1)
+        if act == "step_next":
+            return p.capture.step_frames(1)
+        if act == "set_loop":
+            return p.capture.set_ab_loop(
+                bool(payload.loop_enabled if payload.loop_enabled is not None else p.capture.loop_enabled),
+                payload.loop_start_s,
+                payload.loop_end_s,
+            )
+        if act == "clear_loop":
+            return p.capture.clear_ab_loop()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return p.capture.timeline_state()
 
 
 @router.get("/{camera_id}/snapshot")
