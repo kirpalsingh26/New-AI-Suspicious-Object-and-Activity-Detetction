@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import base64
 import shutil
 import time
 import uuid
 from pathlib import Path
 
+import cv2
+import numpy as np
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -16,7 +19,10 @@ from app.db.database import get_db
 from app.db.models import Camera, User
 from app.schemas.common import CameraCreate, CameraOut, CameraUpdate
 from app.services.audit import log_audit
-from app.services.pipeline import pipeline_manager
+from app.services.pipeline import pipeline_manager, suppress_conflicting_coco_detections
+from app.vision.overlay import render_overlay
+from app.vision.track.bytetrack_tracker import ByteTrackTracker
+from app.vision.types import FrameAnalysis
 
 router = APIRouter(prefix="/api/cameras", tags=["cameras"])
 
@@ -81,6 +87,112 @@ def upload_video_camera(
     pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri, cam.detector_mode)
     log_audit(db, "video_uploaded", user=user, resource_type="camera", resource_id=cam.id, details={"filename": file.filename})
     return cam
+
+
+@router.post("/analyze-photo")
+def analyze_uploaded_photo(
+    file: UploadFile = File(...),
+    blur_faces: bool = Query(default=False),
+    detector_mode: str = Query(default="cctv", pattern="^(cctv|aerial)$"),
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    """Upload a still photo on Live Surveillance and run the exact same detection/weapon pipeline."""
+    ext = Path(file.filename or "photo.jpg").suffix.lower()
+    if ext not in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
+        raise HTTPException(status_code=400, detail=f"Unsupported image extension: {ext}")
+
+    raw_bytes = file.file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty")
+    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if frame is None or frame.size == 0:
+        raise HTTPException(status_code=400, detail="Could not decode image file")
+
+    uploads_dir = config_manager.resolve_path(str(config_manager.get("system.uploads_dir", "data/uploads")))
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    saved_name = f"photo_{uuid.uuid4().hex}{ext}"
+    (uploads_dir / saved_name).write_bytes(raw_bytes)
+
+    t0 = time.perf_counter()
+    h, w = frame.shape[:2]
+    ts = time.time()
+    active_detector = pipeline_manager.aerial_detector if detector_mode == "aerial" else pipeline_manager.detector
+    detections = active_detector.detect(frame)
+    # Run fresh tracker for single-image IDs without disturbing active cameras
+    tracker = ByteTrackTracker()
+    tracks = tracker.update(frame, detections, ts)
+    suppressed_count = 0
+    if detector_mode == "aerial":
+        weapons = []
+    else:
+        pipeline_manager.pose.estimate(frame, tracks)
+        pipeline_manager.hands.analyze(frame, tracks, detections)
+        pipeline_manager.face.analyze(frame, tracks)
+        weapons = pipeline_manager.weapons.detect(frame, detections, tracks)
+        before_n = len(detections)
+        detections, tracks = suppress_conflicting_coco_detections(detections, tracks, weapons)
+        suppressed_count = max(0, before_n - len(detections))
+
+    inf_ms = (time.perf_counter() - t0) * 1000.0
+    persons = [t for t in tracks if t.class_name in {"person", "pedestrian", "people"}]
+    analysis = FrameAnalysis(
+        camera_id=0,
+        timestamp=ts,
+        frame_index=0,
+        width=w,
+        height=h,
+        fps=0.0,
+        inference_ms=inf_ms,
+        detections=detections,
+        tracks=tracks,
+        weapons=weapons,
+        crowd_count=len(persons),
+        mean_speed=0.0,
+        anomaly_score=None,
+        events=[],
+    )
+    overlay = render_overlay(frame, analysis, zones=[], blur_faces=blur_faces)
+    ok, buf = cv2.imencode(".jpg", overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+    if not ok:
+        raise HTTPException(status_code=500, detail="Failed encoding annotated image")
+
+    log_audit(db, "photo_analyzed", user=user, resource_type="photo", details={"filename": file.filename, "weapons": len(weapons)})
+    return {
+        "filename": file.filename or saved_name,
+        "saved_name": saved_name,
+        "width": w,
+        "height": h,
+        "detector_mode": detector_mode,
+        "inference_ms": round(inf_ms, 1),
+        "people_count": len(persons),
+        "suppressed_coco_count": suppressed_count,
+        "weapon_model": pipeline_manager.weapons.health().version,
+        "weapon_model_status": pipeline_manager.weapons.health().status,
+        "annotated_image_data_url": "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii"),
+        "detections": [
+            {
+                "class_name": d.class_name,
+                "confidence": round(float(d.confidence), 3),
+                "bbox": [round(float(x), 1) for x in d.bbox],
+            }
+            for d in detections
+        ],
+        "weapons": [
+            {
+                "class_name": wp.class_name,
+                "group_type": wp.group_type,
+                "length_class": wp.length_class,
+                "confidence": round(float(wp.confidence), 3),
+                "linked_track_id": wp.linked_track_id,
+                "linked_hand": wp.linked_hand,
+                "source_model": wp.source_model,
+                "severity": "critical" if wp.group_type == "firearm" else "high",
+            }
+            for wp in weapons
+        ],
+    }
 
 
 @router.patch("/{camera_id}", response_model=CameraOut)

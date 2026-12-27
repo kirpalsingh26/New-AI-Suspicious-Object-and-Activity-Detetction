@@ -265,6 +265,22 @@ def assign_splits_by_group(
     return assignment
 
 
+def _compute_ahash_bits(img_path: Path) -> np.ndarray | None:
+    img = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
+    if img is None or img.size == 0:
+        return None
+    small = cv2.resize(img, (8, 8), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return (small >= float(small.mean())).flatten().astype(np.uint8)
+
+
+def _split_hint_from_path(img_path: Path, root: Path) -> str | None:
+    rel_parts = [p.lower() for p in img_path.relative_to(root).parts]
+    for sp, mapped in (("train", "train"), ("val", "val"), ("validation", "val"), ("test", "test")):
+        if sp in rel_parts:
+            return mapped
+    return None
+
+
 def find_label_for_image(img_path: Path) -> Path | None:
     # Standard YOLO layout: .../images/foo.jpg -> .../labels/foo.txt
     parts = list(img_path.parts)
@@ -291,9 +307,29 @@ def prepare_dataset(
     copy_files: bool = True,
 ) -> dict:
     seen_sha: set[str] = set()
-    seen_ahashes: list[int] = []
+    # Store packed uint8 64-bit hashes inside a fast growing list, check vectorized Hamming
+    seen_bits: list[np.ndarray] = []
+    seen_arr: np.ndarray | None = None
     drop_counts: Counter[str] = Counter()
     records: list[dict] = []
+
+    def _is_near_dup(bits: np.ndarray) -> bool:
+        nonlocal seen_arr
+        if not seen_bits:
+            return False
+        if seen_arr is None or len(seen_bits) - seen_arr.shape[0] >= 256:
+            seen_arr = np.vstack(seen_bits)
+        # Fast check against consolidated matrix
+        dists = np.count_nonzero(seen_arr != bits, axis=1)
+        if int(dists.min()) <= ahash_hamming_thresh:
+            return True
+        # Check tail not yet consolidated
+        tail = seen_bits[seen_arr.shape[0] :]
+        if tail:
+            tdists = np.count_nonzero(np.vstack(tail) != bits, axis=1)
+            if int(tdists.min()) <= ahash_hamming_thresh:
+                return True
+        return False
 
     def _ingest_dir(root: Path, is_hard_neg: bool) -> None:
         if not root.exists():
@@ -305,11 +341,11 @@ def prepare_dataset(
             if sha in seen_sha:
                 drop_counts["duplicate_exact"] += 1
                 continue
-            ah = compute_ahash(img_path)
-            if ah is None:
+            bits = _compute_ahash_bits(img_path)
+            if bits is None:
                 drop_counts["unreadable_image"] += 1
                 continue
-            if any(hamming_distance(ah, prev) <= ahash_hamming_thresh for prev in seen_ahashes):
+            if _is_near_dup(bits):
                 drop_counts["duplicate_near"] += 1
                 continue
 
@@ -324,12 +360,13 @@ def prepare_dataset(
                 continue
 
             seen_sha.add(sha)
-            seen_ahashes.append(ah)
+            seen_bits.append(bits)
             records.append({
                 "img_path": img_path,
                 "lines": lines,
                 "is_hard_negative": is_hard_neg,
                 "group": infer_source_group(img_path, root),
+                "split_hint": _split_hint_from_path(img_path, root),
                 "sha12": sha[:12],
             })
 
@@ -338,9 +375,8 @@ def prepare_dataset(
     for hn in hard_negatives:
         _ingest_dir(hn, is_hard_neg=True)
 
-    group_to_split = assign_splits_by_group(
-        [r["group"] for r in records], train_ratio=train_ratio, val_ratio=val_ratio
-    )
+    ungrouped = [r["group"] for r in records if not r["split_hint"]]
+    group_to_split = assign_splits_by_group(ungrouped, train_ratio=train_ratio, val_ratio=val_ratio) if ungrouped else {}
 
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -351,9 +387,10 @@ def prepare_dataset(
     split_image_counts: Counter[str] = Counter()
     split_hard_neg_counts: Counter[str] = Counter()
     class_box_counts: dict[str, Counter[str]] = {s: Counter() for s in ("train", "val", "test")}
+    class_img_counts: dict[str, Counter[str]] = {s: Counter() for s in ("train", "val", "test")}
 
     for rec in records:
-        split = group_to_split[rec["group"]]
+        split = rec["split_hint"] or group_to_split[rec["group"]]
         src_img: Path = rec["img_path"]
         dst_stem = f"{rec['sha12']}_{re.sub(r'[^a-zA-Z0-9_-]', '_', src_img.stem)[:40]}"
         dst_img = out_dir / split / "images" / f"{dst_stem}{src_img.suffix.lower()}"
@@ -366,9 +403,14 @@ def prepare_dataset(
         split_image_counts[split] += 1
         if rec["is_hard_negative"] or not rec["lines"]:
             split_hard_neg_counts[split] += 1
+        seen_cls_in_img: set[str] = set()
         for line in rec["lines"]:
             cid = int(line.split()[0])
-            class_box_counts[split][TARGET_CLASSES[cid]] += 1
+            cname = TARGET_CLASSES[cid]
+            class_box_counts[split][cname] += 1
+            seen_cls_in_img.add(cname)
+        for cname in seen_cls_in_img:
+            class_img_counts[split][cname] += 1
 
     data_yaml = {
         "path": str(out_dir.resolve()),
@@ -383,10 +425,11 @@ def prepare_dataset(
     summary = {
         "target_classes": TARGET_CLASSES,
         "total_kept_images": len(records),
-        "unique_source_groups": len(group_to_split),
+        "unique_source_groups": len(group_to_split) + len({r["split_hint"] for r in records if r["split_hint"]}),
         "split_images": dict(split_image_counts),
         "split_hard_negatives": dict(split_hard_neg_counts),
         "split_class_boxes": {s: dict(c) for s, c in class_box_counts.items()},
+        "split_class_images": {s: dict(c) for s, c in class_img_counts.items()},
         "dropped": dict(drop_counts),
         "data_yaml": str(out_dir / "data.yaml"),
     }

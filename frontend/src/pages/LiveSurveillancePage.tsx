@@ -1,6 +1,6 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { MouseEvent as ReactMouseEvent, useRef, WheelEvent } from 'react';
-import { Plus, RotateCcw, Trash2, Upload, Video, VideoOff, ZoomIn, ZoomOut } from 'lucide-react';
+import { Image as ImageIcon, Plus, RotateCcw, Trash2, Upload, Video, VideoOff, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { apiFetch, authMediaUrl, Camera, User } from '../api/client';
 import { ABLoopTimeline, PlaybackState } from '../components/ABLoopTimeline';
 import { InlineSurveillanceReport } from '../components/InlineSurveillanceReport';
@@ -32,6 +32,30 @@ interface LiveState {
     consecutive_hits: number;
     window_size: number;
     source_model: string;
+  }>;
+}
+
+interface PhotoAnalysisResult {
+  filename: string;
+  width: number;
+  height: number;
+  detector_mode: string;
+  inference_ms: number;
+  people_count: number;
+  suppressed_coco_count: number;
+  weapon_model: string;
+  weapon_model_status: string;
+  annotated_image_data_url: string;
+  detections: Array<{ class_name: string; confidence: number; bbox: number[] }>;
+  weapons: Array<{
+    class_name: string;
+    group_type: string;
+    length_class: string;
+    confidence: number;
+    linked_track_id: number | null;
+    linked_hand: string | null;
+    source_model: string;
+    severity: string;
   }>;
 }
 
@@ -69,6 +93,8 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const [newZoneGroup, setNewZoneGroup] = useState('default');
   const [newDetectorMode, setNewDetectorMode] = useState<'cctv' | 'aerial'>('cctv');
   const [uploading, setUploading] = useState(false);
+  const [analyzingPhoto, setAnalyzingPhoto] = useState(false);
+  const [photoResult, setPhotoResult] = useState<PhotoAnalysisResult | null>(null);
 
   const [toggles, setToggles] = useState<OverlayToggles>({
     boxes: true,
@@ -190,6 +216,27 @@ export function LiveSurveillancePage({ user }: { user: User }) {
     }
   };
 
+  const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAnalyzingPhoto(true);
+    setError('');
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await apiFetch<PhotoAnalysisResult>(
+        `/api/cameras/analyze-photo?blur_faces=${toggles.blur_faces}`,
+        { method: 'POST', body: form }
+      );
+      setPhotoResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Photo analysis failed');
+    } finally {
+      setAnalyzingPhoto(false);
+      e.target.value = '';
+    }
+  };
+
   const handleSwitchMode = async (cam: Camera, mode: 'cctv' | 'aerial') => {
     try {
       await apiFetch(`/api/cameras/${cam.id}`, {
@@ -233,6 +280,11 @@ export function LiveSurveillancePage({ user }: { user: User }) {
         {canEdit && (
           <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-[14px] font-medium bg-card text-ink border border-line hover:bg-subtle hover:border-line-strong ui-transition cursor-pointer">
+              <ImageIcon className="w-4 h-4 text-muted" />
+              {analyzingPhoto ? 'Analyzing…' : 'Upload photo'}
+              <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} disabled={analyzingPhoto} />
+            </label>
+            <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-[14px] font-medium bg-card text-ink border border-line hover:bg-subtle hover:border-line-strong ui-transition cursor-pointer">
               <Upload className="w-4 h-4 text-muted" />
               {uploading ? 'Uploading…' : 'Upload video'}
               <input type="file" accept="video/*" className="hidden" onChange={handleUpload} disabled={uploading} />
@@ -246,6 +298,71 @@ export function LiveSurveillancePage({ user }: { user: User }) {
       </header>
 
       {error && <ErrorState message={error} onRetry={loadCameras} />}
+
+      {photoResult && (
+        <Card padding="lg" className="space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
+            <div>
+              <h2 className="font-display text-[20px] font-semibold text-ink">Photo Analysis: {photoResult.filename}</h2>
+              <p className="text-[13px] text-muted mt-0.5">
+                {photoResult.width}×{photoResult.height} · {photoResult.inference_ms} ms · weapon model: {photoResult.weapon_model} ({photoResult.weapon_model_status})
+                {photoResult.suppressed_coco_count > 0 && ` · overrode ${photoResult.suppressed_coco_count} cell phone/remote box(es)`}
+              </p>
+            </div>
+            <Button variant="secondary" size="sm" onClick={() => setPhotoResult(null)}>
+              <X className="w-3.5 h-3.5" />
+              Clear photo
+            </Button>
+          </div>
+          <div className="grid lg:grid-cols-3 gap-5 items-start">
+            <div className="lg:col-span-2 bg-subtle/60 border border-line rounded-xl overflow-hidden flex items-center justify-center">
+              <img
+                src={photoResult.annotated_image_data_url}
+                alt={`Analyzed photo ${photoResult.filename}`}
+                className="w-full max-h-[540px] object-contain"
+              />
+            </div>
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-[13.5px] font-semibold text-ink mb-2">Possible weapons ({photoResult.weapons.length})</h3>
+                {photoResult.weapons.length === 0 ? (
+                  <p className="text-[13px] text-muted">No weapons detected above threshold.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {photoResult.weapons.map((w, i) => (
+                      <div key={i} className="border border-line rounded-lg p-2.5 bg-subtle/50 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-ink text-[13.5px]">{w.class_name}</span>
+                          <SeverityBadge value={w.severity} />
+                        </div>
+                        <div className="text-[12px] text-muted">
+                          {(w.confidence * 100).toFixed(1)}% · {w.linked_track_id !== null ? `holder #${w.linked_track_id} (${w.linked_hand || 'hand'})` : 'unlinked'} · {w.source_model}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div>
+                <h3 className="text-[13.5px] font-semibold text-ink mb-2">
+                  Objects ({photoResult.detections.length}) · People ({photoResult.people_count})
+                </h3>
+                {photoResult.detections.length === 0 ? (
+                  <p className="text-[13px] text-muted">None detected.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {photoResult.detections.map((d, i) => (
+                      <Badge key={i} tone="neutral">
+                        {d.class_name} {(d.confidence * 100).toFixed(0)}%
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {cameras.length === 0 ? (
         <Card>
