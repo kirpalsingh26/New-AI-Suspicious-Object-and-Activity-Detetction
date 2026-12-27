@@ -11,6 +11,11 @@ from app.services.pipeline import pipeline_manager
 logger = logging.getLogger(__name__)
 
 
+def _is_test_or_simulated_device(device_id: str) -> bool:
+    normalized = (device_id or "").strip().lower()
+    return "test" in normalized or normalized.startswith("sim")
+
+
 class MQTTIngestor:
     """Optional MQTT listener for ESP32 devices publishing JSON to surveillance/sensors/+."""
 
@@ -40,19 +45,22 @@ class MQTTIngestor:
                     db = SessionLocal()
                     try:
                         sensor = db.query(Sensor).filter(Sensor.device_id == device_id).first()
+                        is_test_or_simulated = _is_test_or_simulated_device(device_id) or bool(data.get("is_simulated", False))
                         if not sensor:
                             sensor = Sensor(
                                 device_id=device_id,
                                 name=f"ESP32 {device_id}",
                                 sensor_type="multi",
                                 zone_name=str(data.get("zone_name", "default")),
-                                is_simulated=bool(data.get("is_simulated", False)),
+                                is_simulated=is_test_or_simulated,
                                 status="online",
                             )
                             db.add(sensor)
                             db.commit()
                             db.refresh(sensor)
                         sensor.status = "online"
+                        if is_test_or_simulated:
+                            sensor.is_simulated = True
                         sensor.last_seen_at = datetime.now(timezone.utc)
                         reading = SensorReading(
                             sensor_id=sensor.id,
@@ -61,7 +69,7 @@ class MQTTIngestor:
                             motion_detected=bool(data.get("motion_detected", False)),
                             distance_cm=data.get("distance_cm"),
                             value_json=data,
-                            is_simulated=bool(data.get("is_simulated", False)),
+                            is_simulated=is_test_or_simulated,
                         )
                         db.add(reading)
                         db.commit()

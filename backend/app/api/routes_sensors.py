@@ -16,7 +16,14 @@ from app.services.pipeline import pipeline_manager
 router = APIRouter(prefix="/api/sensors", tags=["sensors"])
 
 
+def is_test_or_simulated_device(device_id: str) -> bool:
+    normalized = (device_id or "").strip().lower()
+    return "test" in normalized or normalized.startswith("sim")
+
+
 def _ingest_reading(db: Session, payload: SensorReadingIn) -> SensorReading:
+    test_or_simulated = is_test_or_simulated_device(payload.device_id)
+    payload.is_simulated = bool(payload.is_simulated or test_or_simulated)
     sensor = db.query(Sensor).filter(Sensor.device_id == payload.device_id).first()
     if not sensor:
         sensor = Sensor(
@@ -74,11 +81,17 @@ def _ingest_reading(db: Session, payload: SensorReadingIn) -> SensorReading:
 def list_sensors(_: User = Depends(get_current_user), db: Session = Depends(get_db)):
     sensors = db.query(Sensor).order_by(Sensor.id.asc()).all()
     now = datetime.now(timezone.utc)
+    changed = False
     for s in sensors:
+        if is_test_or_simulated_device(s.device_id) and not s.is_simulated:
+            s.is_simulated = True
+            changed = True
         if s.last_seen_at:
             dt = (now - s.last_seen_at.replace(tzinfo=timezone.utc) if s.last_seen_at.tzinfo is None else now - s.last_seen_at).total_seconds()
             if dt > 30:
                 s.status = "offline"
+    if changed:
+        db.commit()
     return sensors
 
 
@@ -107,7 +120,21 @@ def list_readings(
         q = q.filter(SensorReading.sensor_id == sensor_id)
     if zone_name:
         q = q.filter(SensorReading.zone_name == zone_name)
-    return q.order_by(SensorReading.timestamp.desc()).limit(limit).all()
+    readings = q.order_by(SensorReading.timestamp.desc()).limit(limit).all()
+    sensor_ids = {reading.sensor_id for reading in readings}
+    test_sensor_ids = {
+        sensor.id
+        for sensor in db.query(Sensor).filter(Sensor.id.in_(sensor_ids)).all()
+        if is_test_or_simulated_device(sensor.device_id)
+    }
+    changed = False
+    for reading in readings:
+        if reading.sensor_id in test_sensor_ids and not reading.is_simulated:
+            reading.is_simulated = True
+            changed = True
+    if changed:
+        db.commit()
+    return readings
 
 
 @router.post("/ingest", response_model=SensorReadingOut, status_code=status.HTTP_201_CREATED)
@@ -117,7 +144,7 @@ def esp32_ingest(
     db: Session = Depends(get_db),
 ):
     """Authenticated HTTP endpoint for real ESP32 devices (Header: X-Device-Key)."""
-    payload.is_simulated = False
+    payload.is_simulated = bool(payload.is_simulated or is_test_or_simulated_device(payload.device_id))
     return _ingest_reading(db, payload)
 
 

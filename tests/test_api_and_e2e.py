@@ -68,7 +68,7 @@ def test_full_api_workflow():
             json={"device_id": "esp32-test-01", "zone_name": "lab", "camera_id": cam_id, "motion_detected": True, "distance_cm": 82.5},
         )
         assert ok_esp.status_code == 201
-        assert ok_esp.json()["is_simulated"] is False
+        assert ok_esp.json()["is_simulated"] is True
 
         # 8. Simulator endpoint explicitly tags simulated reading
         sim = client.post(f"/api/sensors/simulate?device_id=sim-01&zone_name=lab&camera_id={cam_id}", headers=headers)
