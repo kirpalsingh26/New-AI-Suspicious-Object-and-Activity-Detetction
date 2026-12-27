@@ -6,126 +6,24 @@ Local-first AI surveillance system built with **FastAPI**, **React + TypeScript 
 
 ---
 
-## Quick Start (macOS & Windows)
+## Quick Start (One Command)
 
 ### Prerequisites
-- **Git**
-- **Python 3.12** (3.11+ recommended)
-- **Node.js 18+** and `npm`
+- Python **3.12** (venv at `.venv/`)
+- Node.js **18+** and `npm`
 
----
+### First-Time Setup
+```bash
+cp .env.example .env
+# Edit .env with your local ADMIN_PASSWORD (and optional GEMINI_API_KEY)
+```
 
-### Files to Copy Manually (Git-Ignored)
-Because secrets, weights, and runtime data are git-ignored, copy these from the original laptop onto the new laptop (USB drive / AirDrop / Google Drive):
-
-1. **`ml/models/`** (~140 MB total — copy into `<project>/ml/models/`):
-   - `yolo11n.pt` (required — person/object detector)
-   - `yolo11n-pose.pt` (pose skeleton)
-   - `hand_landmarker.task` (MediaPipe hands)
-   - `face_landmarker.task` (MediaPipe face)
-   - `weapons_retrained.pt` (active weapon model)
-   - `weapons_v2.pt` / `weapons.pt` (optional — Roboflow-trained v2 model)
-   - `visdrone.pt` (optional — Aerial/drone mode)
-2. **`.env`** — either copy your existing `.env` or create a new one from `.env.example` and set `ADMIN_PASSWORD` (and optional `GEMINI_API_KEY`).
-3. *(Optional)* **`data/uploads/`** — only if you want your previously uploaded sample videos on the new laptop.
-
----
-
-### Option A: macOS Setup
-
-1. **Clone or copy the project folder**, then open **Terminal** inside it:
-   ```bash
-   cd "Khushi Project"
-   ```
-2. **Create `.env`** (skip if you copied `.env`):
-   ```bash
-   cp .env.example .env
-   # Edit .env with your ADMIN_PASSWORD (and optional GEMINI_API_KEY)
-   ```
-3. **Create Python virtual environment & install backend dependencies**:
-   ```bash
-   python3.12 -m venv .venv
-   source .venv/bin/activate
-   pip install --upgrade pip
-   pip install -r backend/requirements.txt
-   ```
-4. **Install frontend dependencies**:
-   ```bash
-   cd frontend
-   npm install
-   cd ..
-   ```
-5. **Start both Backend & Frontend (one command)**:
-   ```bash
-   chmod +x scripts/start.sh
-   ./scripts/start.sh
-   ```
-   - On first run on macOS, allow **Camera permission** for Terminal/Browser when prompted (needed for live webcam).
-
----
-
-### Option B: Windows Setup (PowerShell)
-
-1. **Install Python 3.12** from python.org — **check "Add python.exe to PATH"** during install.
-2. **Install Node.js LTS** from nodejs.org.
-3. **Clone or copy the project folder**, then open **PowerShell** inside it:
-   ```powershell
-   cd "C:\path\to\Khushi Project"
-   ```
-4. **Create `.env`** (skip if you copied `.env`):
-   ```powershell
-   Copy-Item .env.example .env
-   notepad .env
-   ```
-   Set `ADMIN_PASSWORD` (and optional `GEMINI_API_KEY`), then save and close.
-5. **Create Python virtual environment & install backend dependencies**:
-   ```powershell
-   py -3.12 -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   python -m pip install --upgrade pip
-   pip install -r backend\requirements.txt
-   ```
-   > **Note:** If PowerShell blocks `Activate.ps1`, run once:
-   > `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
-   >
-   > **GPU note (optional):** On Windows with an NVIDIA GPU, install the CUDA build of PyTorch from [pytorch.org](https://pytorch.org/get-started/locally/). On CPU-only laptops, the default install works automatically (smaller models + slower FPS).
-6. **Install frontend dependencies**:
-   ```powershell
-   cd frontend
-   npm install
-   cd ..
-   ```
-7. **Start Backend & Frontend** (open **2 PowerShell windows** in the project root):
-
-   **Window 1 — Backend (FastAPI):**
-   ```powershell
-   $env:PYTHONPATH = "$PWD\backend"
-   .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
-   ```
-
-   **Window 2 — Frontend (React/Vite):**
-   ```powershell
-   cd frontend
-   npm run dev
-   ```
-
-   *(Tip: If you use Git Bash on Windows, `./scripts/start.sh` may also work after adjusting `.venv/Scripts/uvicorn`.)*
-
----
-
-### Access the App (Both macOS & Windows)
+### Start Both Backend & Frontend
+```bash
+./scripts/start.sh
+```
 - **Dashboard:** http://localhost:5173
 - **API Docs (OpenAPI):** http://127.0.0.1:8000/docs
-- **Health check:** http://127.0.0.1:8000/api/health
-
-Sign in with the `ADMIN_USERNAME` (default `admin`) and `ADMIN_PASSWORD` from your `.env`.
-
-### Troubleshooting
-- **Missing model warning / feature shows `unavailable`:** Make sure the `.pt` and `.task` files were copied into `ml/models/`. The app still starts even if optional models are missing.
-- **Port `8000` or `5173` already in use:** Stop the old terminal window running `uvicorn`/`vite`, or check running processes and restart.
-- **Webcam fails to open:** Close Zoom/Teams/FaceTime/Camera app and check OS camera privacy permissions (macOS: *System Settings → Privacy & Security → Camera*; Windows: *Settings → Privacy & security → Camera*).
-- **HEIC photo rejected:** iPhone `.heic` photos are not supported; convert to `.jpg`, `.png`, or `.webp`.
-- **Deep Analysis returns `404 Not Found`:** Restart the backend so the latest routes are loaded.
 
 ---
 

@@ -1,13 +1,3 @@
-"""Find likely gunshots in an uploaded video by checking EVERY frame.
-
-A shot = brightness (flash/smoke) jumps within one frame and stays raised
-briefly (smoke). One-frame blinks and slow changes (hands moving) are ignored.
-
-Call only for video where a gun is already confirmed: a lamp switching on
-would also trigger it.
-
-Usage:  python shot_detector.py video.mp4
-"""
 import json
 import sys
 from collections import deque

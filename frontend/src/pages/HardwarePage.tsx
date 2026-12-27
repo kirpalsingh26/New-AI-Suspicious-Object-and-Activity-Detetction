@@ -240,7 +240,7 @@ function HardwareBlockDiagram({
   const distanceVal = !offline && latestReading?.distance_cm != null ? `${latestReading.distance_cm.toFixed(1)} cm` : '—';
   const runningFlow = (demo || (active && !offline)) && !reducedMotion;
 
-  // Step through stages 0 -> 1 -> 2 -> 3 -> 4 so dots travel sequentially in order
+  // Step through stages 0 -> 1 -> 2 -> 3 -> 4 (with brief settle beat at 5)
   useEffect(() => {
     if (!runningFlow) {
       setStage(-1);
@@ -256,7 +256,7 @@ function HardwareBlockDiagram({
         return;
       }
       setStage(current);
-    }, 520);
+    }, 680);
     return () => window.clearInterval(id);
   }, [runningFlow, demo]);
 
@@ -286,6 +286,14 @@ function HardwareBlockDiagram({
   const isReceiving = (id: BlockId) => {
     if (stage < 0 || reducedMotion) return false;
     return HARDWARE_WIRES.some((w) => w.target === id && w.stage === stage);
+  };
+
+  // Source-only blocks (no incoming wire) animate when sending a signal
+  const isSending = (id: BlockId) => {
+    if (stage < 0 || reducedMotion) return false;
+    if (id === 'pir' && stage === 0) return true;
+    if (id === 'camera' && stage === 3) return true;
+    return false;
   };
 
   const showPhotoFor = (spec: BlockSpec) => {
@@ -326,6 +334,9 @@ function HardwareBlockDiagram({
             <feMergeNode in="SourceGraphic" />
           </feMerge>
         </filter>
+        <pattern id="hwd-dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+          <circle cx="2" cy="2" r="1.1" fill="#DDD7CA" opacity="0.7" />
+        </pattern>
         <marker id="hwd-arrow-signal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M 0 1 L 9 5 L 0 9 z" fill={SIGNAL} />
         </marker>
@@ -340,52 +351,123 @@ function HardwareBlockDiagram({
       </defs>
 
       <style>{`
+        .hwd-wire-base {
+          transition: stroke-width 220ms ease, opacity 220ms ease;
+        }
         .hwd-wire-draw {
-          stroke-dasharray: 360;
-          stroke-dashoffset: 360;
-          animation: hwd-draw 850ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          stroke-dasharray: 380;
+          stroke-dashoffset: 380;
+          animation: hwd-draw 820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
         }
         @keyframes hwd-draw {
           to { stroke-dashoffset: 0; }
         }
+        .hwd-wire-flow {
+          stroke-dasharray: 8 10;
+          animation: hwd-flow-kf 620ms linear infinite;
+        }
+        @keyframes hwd-flow-kf {
+          from { stroke-dashoffset: 18; }
+          to { stroke-dashoffset: 0; }
+        }
+        .hwd-label-pill {
+          transition: fill 200ms ease, stroke 200ms ease, opacity 200ms ease;
+        }
         .hwd-pulse {
-          animation: hwd-pulse-kf 520ms ease-out;
+          animation: hwd-pulse-kf 640ms cubic-bezier(0.22, 1, 0.36, 1);
           transform-box: fill-box;
           transform-origin: center;
         }
         @keyframes hwd-pulse-kf {
           0% { transform: scale(1); }
-          40% { transform: scale(1.022); }
+          32% { transform: scale(1.028); }
           100% { transform: scale(1); }
+        }
+        .hwd-receive-ripple {
+          transform-box: fill-box;
+          transform-origin: center;
+          animation: hwd-receive-kf 660ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        @keyframes hwd-receive-kf {
+          0% { transform: scale(0.98); opacity: 0.72; }
+          100% { transform: scale(1.09); opacity: 0; }
         }
         .hwd-ring {
           transform-box: fill-box;
           transform-origin: center;
-          animation: hwd-ring-kf 1100ms ease-out infinite;
+          animation: hwd-ring-kf 1350ms cubic-bezier(0.16, 1, 0.3, 1) infinite;
         }
         @keyframes hwd-ring-kf {
-          0% { transform: scale(0.95); opacity: 0.7; }
-          100% { transform: scale(1.32); opacity: 0; }
+          0% { transform: scale(0.96); opacity: 0.65; }
+          100% { transform: scale(1.24); opacity: 0; }
+        }
+        .hwd-led-breathe {
+          animation: hwd-led-kf 1050ms ease-in-out infinite;
+        }
+        @keyframes hwd-led-kf {
+          0%, 100% { fill-opacity: 0.14; }
+          50% { fill-opacity: 0.34; }
+        }
+        .hwd-esp-heartbeat {
+          animation: hwd-hb-kf 1800ms ease-in-out infinite;
+        }
+        @keyframes hwd-hb-kf {
+          0%, 100% { opacity: 0.4; }
+          50% { opacity: 1; }
+        }
+        .hwd-block {
+          cursor: default;
+          transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+          transform-box: fill-box;
+          transform-origin: center;
+        }
+        .hwd-block:hover .hwd-card-rect {
+          filter: drop-shadow(0 6px 14px rgba(43, 42, 39, 0.11));
+        }
+        .hwd-card-rect {
+          transition: stroke 220ms ease, stroke-width 220ms ease, filter 220ms ease;
+        }
+        .hwd-icon-badge {
+          transition: fill 220ms ease, stroke 220ms ease;
         }
         @media (prefers-reduced-motion: reduce) {
           .hwd-wire-draw { stroke-dasharray: none; stroke-dashoffset: 0; animation: none; }
-          .hwd-pulse, .hwd-ring { animation: none; }
+          .hwd-wire-flow, .hwd-pulse, .hwd-receive-ripple, .hwd-ring, .hwd-led-breathe, .hwd-esp-heartbeat { animation: none; }
+          .hwd-block, .hwd-card-rect, .hwd-icon-badge { transition: none; }
         }
       `}</style>
 
-      {/* Subtle background grid inside SVG canvas */}
+      {/* Subtle architectural dot-grid SVG canvas */}
       <rect x="0" y="0" width="1200" height="720" fill="#FAF9F5" rx="12" />
+      <rect x="0" y="0" width="1200" height="720" fill="url(#hwd-dot-grid)" rx="12" />
 
-      {/* Straight wires with arrowheads + centered labels */}
+      {/* Ultra-subtle section zone frames (never overlap wires or blocks) */}
+      <g opacity="0.72" pointerEvents="none">
+        <rect x="22" y="18" width="434" height="360" rx="18" fill="none" stroke="#DDD7CA" strokeWidth="1" strokeDasharray="5 5" />
+        <text x="36" y="33" fill="#8C867A" fontSize="9.5" fontWeight="600" letterSpacing="1" fontFamily="Inter, system-ui, sans-serif">
+          INPUT SENSORS
+        </text>
+        <rect x="942" y="18" width="236" height="332" rx="18" fill="none" stroke="#DDD7CA" strokeWidth="1" strokeDasharray="5 5" />
+        <text x="956" y="33" fill="#8C867A" fontSize="9.5" fontWeight="600" letterSpacing="1" fontFamily="Inter, system-ui, sans-serif">
+          OUTPUTS
+        </text>
+        <rect x="220" y="498" width="800" height="214" rx="18" fill="none" stroke="#DDD7CA" strokeWidth="1" strokeDasharray="5 5" />
+        <text x="236" y="513" fill="#8C867A" fontSize="9.5" fontWeight="600" letterSpacing="1" fontFamily="Inter, system-ui, sans-serif">
+          BACKEND &amp; LIVE UI
+        </text>
+      </g>
+
+      {/* Straight wires with arrowheads + flowing signal highlight + centered labels */}
       {HARDWARE_WIRES.map((w, idx) => {
         const stroke = w.kind === 'signal' ? SIGNAL : NETWORK;
+        const softBg = w.kind === 'signal' ? '#F6ECE8' : '#EBF2FA';
         const markerEnd = w.kind === 'signal' ? 'url(#hwd-arrow-signal)' : 'url(#hwd-arrow-net)';
         const glow = w.kind === 'signal' ? 'url(#hwd-dot-glow-signal)' : 'url(#hwd-dot-glow-net)';
         const mx = (w.x1 + w.x2) / 2;
         const my = (w.y1 + w.y2) / 2;
         const wireActive = stage === w.stage && !reducedMotion;
         const pathD = `M ${w.x1} ${w.y1} L ${w.x2} ${w.y2}`;
-        const labelW = w.label ? Math.max(40, w.label.length * 5.8 + 8) : 0;
+        const labelW = w.label ? Math.max(44, w.label.length * 5.9 + 12) : 0;
 
         return (
           <g key={w.id}>
@@ -395,12 +477,26 @@ function HardwareBlockDiagram({
               x2={w.x2}
               y2={w.y2}
               stroke={stroke}
-              strokeWidth={wireActive ? 3 : 2.2}
+              strokeWidth={wireActive ? 3.2 : 2.1}
+              strokeOpacity={runningFlow && !wireActive ? 0.52 : 1}
               strokeLinecap="round"
               markerEnd={markerEnd}
-              className={mounted && !reducedMotion ? 'hwd-wire-draw' : undefined}
+              className={`hwd-wire-base ${mounted && !reducedMotion ? 'hwd-wire-draw' : ''}`}
               style={!reducedMotion ? { animationDelay: `${idx * 45}ms` } : undefined}
             />
+            {wireActive && (
+              <line
+                x1={w.x1}
+                y1={w.y1}
+                x2={w.x2}
+                y2={w.y2}
+                stroke="#FFFFFF"
+                strokeWidth="1.6"
+                strokeOpacity="0.65"
+                strokeLinecap="round"
+                className="hwd-wire-flow"
+              />
+            )}
             {w.label && (
               <g>
                 <rect
@@ -409,7 +505,10 @@ function HardwareBlockDiagram({
                   width={labelW}
                   height={16}
                   rx="8"
-                  fill="#FAF9F5"
+                  fill={wireActive ? softBg : '#FAF9F5'}
+                  stroke={wireActive ? stroke : 'transparent'}
+                  strokeWidth={wireActive ? 1 : 0}
+                  className="hwd-label-pill"
                 />
                 <text
                   x={mx}
@@ -417,7 +516,7 @@ function HardwareBlockDiagram({
                   textAnchor="middle"
                   fill={stroke}
                   fontSize="9.5"
-                  fontWeight="600"
+                  fontWeight={wireActive ? '700' : '600'}
                   fontFamily="Inter, system-ui, sans-serif"
                 >
                   {w.label}
@@ -425,9 +524,43 @@ function HardwareBlockDiagram({
               </g>
             )}
             {wireActive && (
-              <circle r="5" fill={stroke} stroke="#FFFFFF" strokeWidth="1.5" filter={glow}>
-                <animateMotion dur="0.5s" repeatCount="1" fill="freeze" path={pathD} />
-              </circle>
+              <>
+                <circle r="3" fill={stroke} opacity="0.32" filter={glow}>
+                  <animateMotion
+                    dur="0.64s"
+                    begin="0.1s"
+                    repeatCount="1"
+                    fill="freeze"
+                    calcMode="spline"
+                    keyTimes="0;1"
+                    keySplines="0.35 0 0.25 1"
+                    path={pathD}
+                  />
+                </circle>
+                <circle r="4.2" fill={stroke} opacity="0.58" filter={glow}>
+                  <animateMotion
+                    dur="0.64s"
+                    begin="0.045s"
+                    repeatCount="1"
+                    fill="freeze"
+                    calcMode="spline"
+                    keyTimes="0;1"
+                    keySplines="0.35 0 0.25 1"
+                    path={pathD}
+                  />
+                </circle>
+                <circle r="5.4" fill={stroke} stroke="#FFFFFF" strokeWidth="1.6" filter={glow}>
+                  <animateMotion
+                    dur="0.64s"
+                    repeatCount="1"
+                    fill="freeze"
+                    calcMode="spline"
+                    keyTimes="0;1"
+                    keySplines="0.35 0 0.25 1"
+                    path={pathD}
+                  />
+                </circle>
+              </>
             )}
           </g>
         );
@@ -437,7 +570,7 @@ function HardwareBlockDiagram({
       {(Object.values(HARDWARE_BLOCKS) as BlockSpec[]).map((b) => {
         const isEsp = b.id === 'esp32';
         const isSignalBlock = b.id === 'pir' || b.id === 'hcsr04' || b.id === 'divider' || b.id === 'buzzer' || b.id === 'led';
-        const pulse = isReceiving(b.id);
+        const pulse = isReceiving(b.id) || isSending(b.id);
         const accentColor = isEsp ? '#E6E2D8' : isSignalBlock ? SIGNAL : NETWORK;
         const borderColor = pulse
           ? isSignalBlock
@@ -456,8 +589,41 @@ function HardwareBlockDiagram({
         const compactRow = b.h <= 80 && !hasPhoto;
 
         return (
-          <g key={b.id} className={pulse ? 'hwd-pulse' : undefined}>
-            {/* Triggered Buzzer sound rings */}
+          <g key={b.id} className={`hwd-block ${pulse ? 'hwd-pulse' : ''}`}>
+            {/* Expanding ripple ring on active receiving OR sending block (incl. PIR & Camera) */}
+            {pulse && (
+              <rect
+                key={`ripple-${b.id}-${stage}`}
+                x={b.x - 2}
+                y={b.y - 2}
+                width={b.w + 4}
+                height={b.h + 4}
+                rx="18"
+                fill="none"
+                stroke={isSignalBlock ? SIGNAL : NETWORK}
+                strokeWidth="2.2"
+                className="hwd-receive-ripple"
+              />
+            )}
+
+            {/* Extra radar wave for PIR when sending motion signal */}
+            {b.id === 'pir' && (isSending('pir') || motionNow) && !reducedMotion && (
+              <rect
+                key={`pir-wave-${stage}`}
+                x={b.x - 6}
+                y={b.y - 6}
+                width={b.w + 12}
+                height={b.h + 12}
+                rx="22"
+                fill="none"
+                stroke={SIGNAL}
+                strokeWidth="1.6"
+                className="hwd-receive-ripple"
+                style={{ animationDelay: '180ms' }}
+              />
+            )}
+
+            {/* Triggered Buzzer concentric sound rings (3 staggered waves) */}
             {b.id === 'buzzer' && buzzerTriggered && (
               <>
                 <rect
@@ -472,32 +638,46 @@ function HardwareBlockDiagram({
                   className={!reducedMotion ? 'hwd-ring' : undefined}
                 />
                 <rect
-                  x={b.x - 10}
-                  y={b.y - 10}
-                  width={b.w + 20}
-                  height={b.h + 20}
+                  x={b.x - 8}
+                  y={b.y - 8}
+                  width={b.w + 16}
+                  height={b.h + 16}
+                  rx="22"
+                  fill="none"
+                  stroke={SIGNAL}
+                  strokeWidth="1.6"
+                  opacity={reducedMotion ? 0.45 : undefined}
+                  className={!reducedMotion ? 'hwd-ring' : undefined}
+                  style={!reducedMotion ? { animationDelay: '320ms' } : undefined}
+                />
+                <rect
+                  x={b.x - 12}
+                  y={b.y - 12}
+                  width={b.w + 24}
+                  height={b.h + 24}
                   rx="24"
                   fill="none"
                   stroke={SIGNAL}
-                  strokeWidth="1.5"
-                  opacity={reducedMotion ? 0.45 : undefined}
+                  strokeWidth="1.2"
+                  opacity={reducedMotion ? 0.25 : undefined}
                   className={!reducedMotion ? 'hwd-ring' : undefined}
-                  style={!reducedMotion ? { animationDelay: '350ms' } : undefined}
+                  style={!reducedMotion ? { animationDelay: '640ms' } : undefined}
                 />
               </>
             )}
 
-            {/* Triggered LED warm glow halo */}
+            {/* Triggered LED breathing warm glow halo */}
             {b.id === 'led' && ledTriggered && (
               <rect
-                x={b.x - 3}
-                y={b.y - 3}
-                width={b.w + 6}
-                height={b.h + 6}
-                rx="19"
+                x={b.x - 4}
+                y={b.y - 4}
+                width={b.w + 8}
+                height={b.h + 8}
+                rx="20"
                 fill="#F59E0B"
                 fillOpacity="0.22"
                 filter="url(#hwd-led-glow)"
+                className={!reducedMotion ? 'hwd-led-breathe' : undefined}
               />
             )}
 
@@ -512,7 +692,45 @@ function HardwareBlockDiagram({
               stroke={borderColor}
               strokeWidth={pulse || (b.id === 'buzzer' && buzzerTriggered) || (b.id === 'led' && ledTriggered) ? 2.4 : 1.4}
               filter="url(#hwd-shadow)"
+              className="hwd-card-rect"
             />
+
+            {/* Unified active status dot on ALL 11 blocks */}
+            {(() => {
+              const dotOffset = isEsp ? 22 : compactRow ? 14 : 18;
+              const dotFill =
+                b.id === 'esp32'
+                  ? offline ? '#9CA3AF' : demo ? '#F59E0B' : '#4ADE80'
+                  : b.id === 'camera'
+                    ? isSending('camera') ? '#B3261E' : NETWORK
+                    : b.id === 'pir'
+                      ? isSending('pir') || motionNow ? SIGNAL : '#9CA3AF'
+                      : b.id === 'buzzer'
+                        ? buzzerTriggered ? SIGNAL : '#9CA3AF'
+                        : b.id === 'led'
+                          ? ledTriggered ? '#F59E0B' : '#9CA3AF'
+                          : pulse
+                            ? isSignalBlock ? SIGNAL : NETWORK
+                            : b.id === 'wifi' && offline
+                              ? '#9CA3AF'
+                              : '#3F6B4F';
+              const dotLive =
+                pulse
+                || isEsp
+                || b.id === 'camera'
+                || (b.id === 'pir' && motionNow)
+                || (b.id === 'buzzer' && buzzerTriggered)
+                || (b.id === 'led' && ledTriggered);
+              return (
+                <circle
+                  cx={b.x + b.w - dotOffset}
+                  cy={b.y + dotOffset}
+                  r={compactRow ? 3.4 : 3.8}
+                  fill={dotFill}
+                  className={!reducedMotion && dotLive ? 'hwd-esp-heartbeat' : undefined}
+                />
+              );
+            })()}
 
             {/* ESP32 dark chip inner frame + side pins */}
             {isEsp && (
@@ -614,8 +832,33 @@ function HardwareBlockDiagram({
                 </text>
               </g>
             ) : (
-              /* Tall cards (h >= 110): centered vertical stack — 24px icon, title, one value line */
+              /* Tall cards (h >= 110): soft icon badge halo + title + one value line */
               <g>
+                {!isEsp && (
+                  <circle
+                    cx={cx}
+                    cy={cy - 22}
+                    r="21"
+                    fill={
+                      b.id === 'led' && ledTriggered
+                        ? '#FEF3C7'
+                        : b.id === 'buzzer' && buzzerTriggered
+                          ? '#F6ECE8'
+                          : isSignalBlock
+                            ? pulse ? '#F3DFD8' : '#F8F0ED'
+                            : pulse ? '#DCE8F5' : '#EFF4FA'
+                    }
+                    stroke={
+                      b.id === 'led' && ledTriggered
+                        ? '#F59E0B'
+                        : pulse
+                          ? isSignalBlock ? SIGNAL : NETWORK
+                          : 'transparent'
+                    }
+                    strokeWidth={pulse || (b.id === 'led' && ledTriggered) ? 1.2 : 0}
+                    className="hwd-icon-badge"
+                  />
+                )}
                 <g transform={`translate(${cx - 12}, ${cy - 34})`}>
                   <HardwareIcon24
                     id={b.id}
@@ -662,6 +905,54 @@ function HardwareBlockDiagram({
           </g>
         );
       })}
+
+      {/* Live 5-step flow progress strip inside canvas bottom-left */}
+      <g transform="translate(26, 676)">
+        {[
+          { num: 0, label: 'Sensors' },
+          { num: 1, label: 'ESP32' },
+          { num: 2, label: 'Outputs / Wi-Fi' },
+          { num: 3, label: 'API & Camera' },
+          { num: 4, label: 'Dashboard' },
+        ].map((step, i) => {
+          const isActive = stage === step.num;
+          const isDone = stage > step.num && stage <= 4;
+          const x = i * 96;
+          return (
+            <g key={step.num} transform={`translate(${x}, 0)`}>
+              <circle
+                cx="9"
+                cy="9"
+                r="8"
+                fill={isActive ? (step.num <= 2 ? SIGNAL : NETWORK) : isDone ? '#E6E2D8' : '#FFFFFF'}
+                stroke={isActive ? (step.num <= 2 ? SIGNAL : NETWORK) : '#D6D0C4'}
+                strokeWidth="1.2"
+              />
+              <text
+                x="9"
+                y="12.5"
+                textAnchor="middle"
+                fontSize="8.5"
+                fontWeight="700"
+                fill={isActive ? '#FFFFFF' : '#6B675E'}
+                fontFamily="Inter, system-ui, sans-serif"
+              >
+                {i + 1}
+              </text>
+              <text
+                x="22"
+                y="12.5"
+                fontSize="9"
+                fontWeight={isActive ? '700' : '500'}
+                fill={isActive ? '#2B2A27' : '#8C867A'}
+                fontFamily="Inter, system-ui, sans-serif"
+              >
+                {step.label}
+              </text>
+            </g>
+          );
+        })}
+      </g>
     </svg>
   );
 }

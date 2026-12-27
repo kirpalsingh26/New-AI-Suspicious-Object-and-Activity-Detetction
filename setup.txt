@@ -1,0 +1,64 @@
+SentinelAI - Simple Setup Guide (Mac & Windows)
+================================================
+
+BEFORE YOU START (Install on the new laptop)
+1. Python 3.12  -> python.org/downloads
+   (Windows: tick "Add Python to PATH")
+2. Node.js 18+  -> nodejs.org
+3. Git          -> git-scm.com/downloads
+
+
+STEP 1 - Copy the Project
+- Run:
+    git clone https://github.com/kirpalsingh26/New-AI-Suspicious-Object-and-Activity-Detetction.git
+    cd New-AI-Suspicious-Object-and-Activity-Detetction
+
+- Copy the "ml/models" folder from the old laptop to the new laptop
+  (USB / AirDrop / Drive). These files are not on GitHub.
+
+
+STEP 2 - Create .env
+- Copy ".env.example" and rename it to ".env"
+- Set ADMIN_USERNAME, ADMIN_PASSWORD, and JWT_SECRET
+- Leave GEMINI_API_KEY blank if you don't need it
+
+
+STEP 3 - Run on MAC (Terminal)
+    python3.12 -m venv .venv
+    source .venv/bin/activate
+    pip install -r backend/requirements.txt
+    cd frontend && npm install && cd ..
+    chmod +x scripts/start.sh
+    ./scripts/start.sh
+
+
+STEP 4 - Run on WINDOWS (PowerShell)
+    py -3.12 -m venv .venv
+    .\.venv\Scripts\Activate.ps1
+    pip install -r backend\requirements.txt
+    cd frontend && npm install && cd ..
+
+Then open TWO PowerShell windows:
+
+  Window 1 (Backend):
+    .\.venv\Scripts\Activate.ps1
+    $env:PYTHONPATH="backend"
+    uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+  Window 2 (Frontend):
+    cd frontend
+    npm run dev
+
+
+STEP 5 - Open in Browser
+    http://localhost:5173
+
+Log in with the username and password from your .env file.
+
+
+QUICK TIPS
+- Webcam blocked? Allow camera permission in OS Settings.
+- Model "unavailable"? Check that files are inside ml/models/.
+- Photo error? Use JPG, PNG, or WEBP (not HEIC).
+- Fresh reset? Stop app and delete data/surveillance.db.
+- Need to restart backend? Press Ctrl+C and run start again.
