@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getToken } from '../api/client';
 
 export interface WSMessage {
-  channel: 'alert' | 'alert_updated' | 'detection' | 'sensor';
+  channel: 'alert' | 'alert_updated' | 'alert_ai_review' | 'detection' | 'sensor';
   data: Record<string, unknown>;
 }
 

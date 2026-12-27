@@ -80,6 +80,14 @@ models:
     rf_model_path: ml/models/sensor_fusion_rf.joblib
     time_window_seconds: 10
     confidence_boost: 0.2
+  gemini_verifier:
+    enabled: false
+    model: gemini-3.8-flash
+    max_frames: 6
+    daily_call_limit: 50
+    per_event_cooldown_seconds: 30
+    timeout_seconds: 15
+    blur_faces_before_upload: true
 rules:
   intrusion:
     enabled: true

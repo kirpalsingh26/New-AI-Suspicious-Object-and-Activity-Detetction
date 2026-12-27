@@ -244,6 +244,9 @@ class AlertOut(BaseModel):
     cooldown_key: str | None = None
     acknowledged_by: int | None = None
     acknowledged_at: datetime | None = None
+    ai_verdict: str | None = None
+    ai_disagreement: bool = False
+    ai_review_json: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
     event: EventOut

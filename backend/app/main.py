@@ -31,7 +31,14 @@ async def lifespan(_app: FastAPI):
         cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(cameras)").fetchall()]
         if "detector_mode" not in cols:
             conn.exec_driver_sql("ALTER TABLE cameras ADD COLUMN detector_mode VARCHAR(32) NOT NULL DEFAULT 'cctv'")
-            conn.commit()
+        acols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(alerts)").fetchall()]
+        if "ai_verdict" not in acols:
+            conn.exec_driver_sql("ALTER TABLE alerts ADD COLUMN ai_verdict VARCHAR(32)")
+        if "ai_disagreement" not in acols:
+            conn.exec_driver_sql("ALTER TABLE alerts ADD COLUMN ai_disagreement BOOLEAN NOT NULL DEFAULT 0")
+        if "ai_review_json" not in acols:
+            conn.exec_driver_sql("ALTER TABLE alerts ADD COLUMN ai_review_json JSON")
+        conn.commit()
     db = SessionLocal()
     try:
         seed_default_users(db)

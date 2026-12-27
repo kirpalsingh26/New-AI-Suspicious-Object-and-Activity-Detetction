@@ -20,6 +20,7 @@ from app.events.alerts.manager import AlertManager
 from app.events.evidence.manager import EvidenceManager
 from app.events.fusion.engine import SensorFusionEngine
 from app.events.rules.engine import RuleEngine
+from app.events.verifier.gemini_verifier import GeminiVerifier
 from app.vision.actions.recognizer import ActionRecognizer
 from app.vision.anomaly.detector import AnomalyDetector
 from app.vision.detect.yolo_detector import YoloDetector
@@ -467,10 +468,13 @@ class PipelineManager:
         self.fusion = SensorFusionEngine()
         self.rules = RuleEngine()
         self.evidence = EvidenceManager()
+        self.gemini_verifier = GeminiVerifier()
         self.alert_manager = AlertManager(
             evidence_manager=self.evidence,
             fusion_engine=self.fusion,
             on_alert_callback=lambda payload: self.ws_hub.broadcast("alert", payload),
+            gemini_verifier=self.gemini_verifier,
+            on_ai_review_callback=lambda payload: self.ws_hub.broadcast("alert_ai_review", payload),
         )
         self.pipelines: dict[int, CameraPipeline] = {}
         self._lock = threading.Lock()
@@ -532,6 +536,7 @@ class PipelineManager:
             self.actions.health(),
             self.anomaly.health(),
             self.fusion.health(),
+            self.gemini_verifier.health(),
         ]
 
     def sync_model_statuses(self, db: Session) -> None:

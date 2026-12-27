@@ -71,6 +71,14 @@ export function SettingsPage({ user }: { user: User }) {
             models: {
               detector: { confidence: Number(config.models.detector.confidence) },
               anomaly: { threshold: Number(config.models.anomaly.threshold) },
+              gemini_verifier: {
+                enabled: Boolean(config.models.gemini_verifier?.enabled ?? false),
+                model: String(config.models.gemini_verifier?.model ?? 'gemini-3.8-flash'),
+                max_frames: Math.max(4, Math.min(8, Number(config.models.gemini_verifier?.max_frames ?? 6))),
+                daily_call_limit: Number(config.models.gemini_verifier?.daily_call_limit ?? 50),
+                per_event_cooldown_seconds: Number(config.models.gemini_verifier?.per_event_cooldown_seconds ?? 30),
+                blur_faces_before_upload: Boolean(config.models.gemini_verifier?.blur_faces_before_upload ?? true),
+              },
             },
             rules: {
               intrusion: { dwell_seconds: Number(config.rules.intrusion.dwell_seconds) },
@@ -291,6 +299,126 @@ export function SettingsPage({ user }: { user: User }) {
           </label>
         </Card>
       </div>
+
+      <Card className="space-y-4">
+        <CardHeader
+          title="Gemini second-stage verifier"
+          subtitle="Optional async review on 4–8 key frames when a local alert fires. Requires GEMINI_API_KEY in .env."
+        />
+        <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+          <div className="pb-1.5">
+            <Toggle
+              label="Enable Gemini verification"
+              disabled={!isAdmin}
+              checked={Boolean(config.models.gemini_verifier?.enabled ?? false)}
+              onChange={(next) =>
+                setConfig({
+                  ...config,
+                  models: {
+                    ...config.models,
+                    gemini_verifier: { ...(config.models.gemini_verifier || {}), enabled: next },
+                  },
+                })
+              }
+            />
+          </div>
+          <label className="block text-[13px] font-medium text-ink">
+            Model ID
+            <input
+              type="text"
+              disabled={!isAdmin}
+              value={config.models.gemini_verifier?.model ?? 'gemini-3.8-flash'}
+              onChange={(e) =>
+                setConfig({
+                  ...config,
+                  models: {
+                    ...config.models,
+                    gemini_verifier: { ...(config.models.gemini_verifier || {}), model: e.target.value },
+                  },
+                })
+              }
+              className={inputCls}
+            />
+          </label>
+          <label className="block text-[13px] font-medium text-ink">
+            Key frames per event (4–8)
+            <input
+              type="number"
+              min={4}
+              max={8}
+              disabled={!isAdmin}
+              value={config.models.gemini_verifier?.max_frames ?? 6}
+              onChange={(e) =>
+                setConfig({
+                  ...config,
+                  models: {
+                    ...config.models,
+                    gemini_verifier: { ...(config.models.gemini_verifier || {}), max_frames: e.target.value },
+                  },
+                })
+              }
+              className={inputCls}
+            />
+          </label>
+          <label className="block text-[13px] font-medium text-ink">
+            Daily call limit
+            <input
+              type="number"
+              min={1}
+              disabled={!isAdmin}
+              value={config.models.gemini_verifier?.daily_call_limit ?? 50}
+              onChange={(e) =>
+                setConfig({
+                  ...config,
+                  models: {
+                    ...config.models,
+                    gemini_verifier: { ...(config.models.gemini_verifier || {}), daily_call_limit: e.target.value },
+                  },
+                })
+              }
+              className={inputCls}
+            />
+          </label>
+          <label className="block text-[13px] font-medium text-ink">
+            Per-event cooldown (seconds)
+            <input
+              type="number"
+              min={0}
+              disabled={!isAdmin}
+              value={config.models.gemini_verifier?.per_event_cooldown_seconds ?? 30}
+              onChange={(e) =>
+                setConfig({
+                  ...config,
+                  models: {
+                    ...config.models,
+                    gemini_verifier: {
+                      ...(config.models.gemini_verifier || {}),
+                      per_event_cooldown_seconds: e.target.value,
+                    },
+                  },
+                })
+              }
+              className={inputCls}
+            />
+          </label>
+          <div className="pb-1.5">
+            <Toggle
+              label="Blur faces before upload"
+              disabled={!isAdmin}
+              checked={Boolean(config.models.gemini_verifier?.blur_faces_before_upload ?? true)}
+              onChange={(next) =>
+                setConfig({
+                  ...config,
+                  models: {
+                    ...config.models,
+                    gemini_verifier: { ...(config.models.gemini_verifier || {}), blur_faces_before_upload: next },
+                  },
+                })
+              }
+            />
+          </div>
+        </div>
+      </Card>
 
       {(user.role === 'admin' || user.role === 'operator') && (
         <Card>

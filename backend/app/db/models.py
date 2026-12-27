@@ -169,6 +169,9 @@ class Alert(Base):
     cooldown_key: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
     acknowledged_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ai_verdict: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ai_disagreement: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    ai_review_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 

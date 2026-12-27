@@ -25,10 +25,14 @@ class AlertManager:
         evidence_manager: EvidenceManager,
         fusion_engine: SensorFusionEngine,
         on_alert_callback: Callable[[dict[str, Any]], None] | None = None,
+        gemini_verifier: Any | None = None,
+        on_ai_review_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.evidence_manager = evidence_manager
         self.fusion_engine = fusion_engine
         self.on_alert_callback = on_alert_callback
+        self.gemini_verifier = gemini_verifier
+        self.on_ai_review_callback = on_ai_review_callback
         self._last_fired: dict[str, float] = {}
 
     def process_event(
@@ -176,5 +180,25 @@ class AlertManager:
                 })
             except Exception:
                 logger.exception("Error invoking alert callback")
+
+        # Async second-stage Gemini verification: NEVER blocks local alert or deletes/downgrades it
+        if self.gemini_verifier is not None and bool(config_manager.get("models.gemini_verifier.enabled", False)):
+            key_frames: list[np.ndarray] = []
+            if get_buffer_fn is not None:
+                try:
+                    raw_buf = get_buffer_fn(now_ts - 4.0)
+                    key_frames = [f for _, f in raw_buf]
+                except Exception:
+                    pass
+            if not key_frames and frame is not None:
+                key_frames = [frame.copy()]
+            self.gemini_verifier.verify_alert_async(
+                alert_id=alert.id,
+                event_type=ev_rec.event_type,
+                event_label=ev_rec.label,
+                frames=key_frames,
+                cooldown_key=cooldown_key,
+                on_complete=self.on_ai_review_callback,
+            )
 
         return alert

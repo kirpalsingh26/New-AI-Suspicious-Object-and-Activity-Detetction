@@ -28,6 +28,7 @@ class EnvSettings(BaseSettings):
     viewer_username: str = "viewer"
     viewer_password: str = "viewer12345"
     esp32_device_key: str = "dev-esp32-key-change-me"
+    gemini_api_key: str = ""
     database_url: str = f"sqlite:///{PROJECT_ROOT / 'data' / 'surveillance.db'}"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     config_path: str = "config/settings.yaml"

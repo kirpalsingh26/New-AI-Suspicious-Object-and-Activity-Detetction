@@ -87,6 +87,20 @@ export interface EventRecord {
   created_at: string;
 }
 
+export interface AIReview {
+  status: 'completed' | 'unavailable';
+  verdict: 'confirmed' | 'rejected' | 'uncertain' | 'unavailable';
+  display?: string;
+  description?: string;
+  visible_objects?: string[];
+  reason?: string;
+  model?: string;
+  frames_sent?: number;
+  faces_blurred_before_upload?: boolean;
+  latency_ms?: number | null;
+  disagreement?: boolean;
+}
+
 export interface Alert {
   id: number;
   event_id: number;
@@ -95,6 +109,9 @@ export interface Alert {
   title: string;
   message: string;
   status: 'open' | 'acknowledged' | 'verified' | 'false_alarm' | 'unresolved';
+  ai_verdict?: string | null;
+  ai_disagreement?: boolean;
+  ai_review_json?: AIReview | null;
   created_at: string;
   event: EventRecord;
   evidence: Evidence[];

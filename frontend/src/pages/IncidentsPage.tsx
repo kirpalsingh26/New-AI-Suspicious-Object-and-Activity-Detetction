@@ -129,6 +129,7 @@ export function IncidentsPage({ user }: { user: User }) {
                 <TableTh>Type</TableTh>
                 <TableTh>Severity</TableTh>
                 <TableTh>Status</TableTh>
+                <TableTh>AI Review</TableTh>
                 <TableTh>Confidence</TableTh>
                 <TableTh>Camera</TableTh>
                 <TableTh>Time</TableTh>
@@ -150,6 +151,13 @@ export function IncidentsPage({ user }: { user: User }) {
                   </TableTd>
                   <TableTd><SeverityBadge value={a.severity} /></TableTd>
                   <TableTd><SeverityBadge value={a.status} /></TableTd>
+                  <TableTd>
+                    {a.ai_verdict === 'confirmed' && <Badge tone="low">Confirmed</Badge>}
+                    {a.ai_verdict === 'rejected' && <Badge tone="high">Rejected · review</Badge>}
+                    {a.ai_verdict === 'uncertain' && <Badge tone="medium">Uncertain · review</Badge>}
+                    {a.ai_verdict === 'unavailable' && <Badge tone="neutral">AI review unavailable</Badge>}
+                    {!a.ai_verdict && <span className="text-[12.5px] text-muted">—</span>}
+                  </TableTd>
                   <TableTd className="font-mono text-[13px] text-ink">
                     {(a.event.confidence * 100).toFixed(0)}%
                   </TableTd>
@@ -229,6 +237,50 @@ export function IncidentsPage({ user }: { user: User }) {
                 SHA-256: {ev.sha256_hash}
               </div>
             )}
+
+            <div className="border border-line rounded-xl p-4 bg-subtle/60 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12px] font-medium uppercase tracking-wider text-muted">
+                  Gemini second-stage review
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {selected.ai_verdict === 'confirmed' && <Badge tone="low">Confirmed</Badge>}
+                  {selected.ai_verdict === 'rejected' && <Badge tone="high">Rejected</Badge>}
+                  {selected.ai_verdict === 'uncertain' && <Badge tone="medium">Uncertain</Badge>}
+                  {selected.ai_verdict === 'unavailable' && <Badge tone="neutral">AI review unavailable</Badge>}
+                  {selected.ai_disagreement && <Badge tone="critical">Disagreement — review</Badge>}
+                  {!selected.ai_verdict && <Badge tone="neutral">Not run</Badge>}
+                </div>
+              </div>
+              {selected.ai_review_json ? (
+                <div className="space-y-1.5 text-[13.5px] text-ink">
+                  {selected.ai_review_json.status === 'unavailable' ? (
+                    <p className="text-muted">AI review unavailable — {selected.ai_review_json.reason}</p>
+                  ) : (
+                    <>
+                      {selected.ai_review_json.description && <p>{selected.ai_review_json.description}</p>}
+                      {selected.ai_review_json.reason && (
+                        <p className="text-muted text-[13px]">Reason: {selected.ai_review_json.reason}</p>
+                      )}
+                      {selected.ai_review_json.visible_objects && selected.ai_review_json.visible_objects.length > 0 && (
+                        <p className="text-[12.5px] text-muted">
+                          Visible objects: {selected.ai_review_json.visible_objects.join(', ')}
+                        </p>
+                      )}
+                      <p className="text-[11.5px] text-muted">
+                        Model: {selected.ai_review_json.model} · {selected.ai_review_json.frames_sent} frame(s) ·{' '}
+                        {selected.ai_review_json.latency_ms} ms
+                        {selected.ai_review_json.faces_blurred_before_upload ? ' · faces blurred' : ''}
+                      </p>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <p className="text-[13px] text-muted">
+                  Local alert shown immediately. Gemini second-stage review runs asynchronously only when enabled in Settings.
+                </p>
+              )}
+            </div>
 
             <div>
               <div className="text-[12px] font-medium uppercase tracking-wider text-muted mb-1.5">
