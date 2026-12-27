@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api import routes_auth, routes_cameras, routes_incidents, routes_sensors, routes_system, routes_zones
+from app.core.config import env_settings
+from app.db.database import Base, SessionLocal, engine
+from app.db.seed import seed_default_users
+from app.services.mqtt_listener import MQTTIngestor
+from app.services.pipeline import pipeline_manager
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+mqtt_ingestor = MQTTIngestor()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        seed_default_users(db)
+    finally:
+        db.close()
+
+    pipeline_manager.ws_hub.bind_loop(asyncio.get_running_loop())
+    pipeline_manager.start_enabled_cameras()
+    mqtt_ingestor.start()
+    logger.info("SentinelAI backend initialized.")
+    yield
+    mqtt_ingestor.stop()
+    pipeline_manager.stop_all()
+    logger.info("SentinelAI backend shut down cleanly.")
+
+
+app = FastAPI(
+    title="SentinelAI Smart Surveillance API",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=env_settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(routes_auth.router)
+app.include_router(routes_cameras.router)
+app.include_router(routes_zones.router)
+app.include_router(routes_incidents.router)
+app.include_router(routes_sensors.router)
+app.include_router(routes_system.router)

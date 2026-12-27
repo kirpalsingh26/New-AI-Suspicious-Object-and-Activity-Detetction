@@ -1,0 +1,549 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+from typing import Any
+
+import cv2
+import numpy as np
+from sqlalchemy.orm import Session
+
+from app.core.config import config_manager
+from app.db.database import SessionLocal
+from app.db.models import Camera, ModelVersion, TrackRecord, Zone
+from app.events.alerts.manager import AlertManager
+from app.events.evidence.manager import EvidenceManager
+from app.events.fusion.engine import SensorFusionEngine
+from app.events.rules.engine import RuleEngine
+from app.vision.actions.recognizer import ActionRecognizer
+from app.vision.anomaly.detector import AnomalyDetector
+from app.vision.detect.yolo_detector import YoloDetector
+from app.vision.face.analyzer import MediaPipeFaceAnalyzer
+from app.vision.hands.analyzer import MediaPipeHandAnalyzer
+from app.vision.overlay import render_overlay
+from app.vision.pose.estimator import YoloPoseEstimator
+from app.vision.sources.capture import VideoSourceWorker
+from app.vision.track.bytetrack_tracker import ByteTrackTracker
+from app.vision.types import FrameAnalysis, ModelHealth
+from app.vision.weapons.detector import WeaponDetector
+
+logger = logging.getLogger(__name__)
+
+
+class CameraPipeline:
+    """Runs inference for a single camera separately from capture and web serving."""
+
+    def __init__(self, camera_id: int, camera_name: str, source_type: str, source_uri: str, shared: "PipelineManager") -> None:
+        self.camera_id = camera_id
+        self.camera_name = camera_name
+        self.source_type = source_type
+        self.source_uri = source_uri
+        self.shared = shared
+
+        queue_size = int(config_manager.get("system.queue_size", 4))
+        target_fps = float(config_manager.get("system.target_fps", 15))
+        pre_s = float(config_manager.get("system.evidence_pre_seconds", 5))
+
+        self.capture = VideoSourceWorker(
+            camera_id=camera_id,
+            source_type=source_type,
+            source_uri=source_uri,
+            queue_size=queue_size,
+            target_fps=target_fps,
+            pre_buffer_seconds=pre_s + 12.0,
+        )
+        self.tracker = ByteTrackTracker()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+        self._lock = threading.Lock()
+        self.latest_jpeg: bytes | None = None
+        self.latest_raw_frame: np.ndarray | None = None
+        self.latest_analysis: dict[str, Any] | None = None
+        self.heatmap_points: deque[tuple[float, float]] = deque(maxlen=5000)
+        self.inference_latencies: deque[float] = deque(maxlen=120)
+        self.fps: float = 0.0
+        self.processed_frames: int = 0
+        self._zones_cache: list[dict[str, Any]] = []
+        self._zones_loaded_at: float = 0.0
+        self._last_db_sync: float = 0.0
+        self._last_track_save: float = 0.0
+
+    def start(self) -> None:
+        self.capture.start()
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name=f"cam-inf-{self.camera_id}", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.capture.stop()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+
+    def refresh_zones(self) -> None:
+        self._zones_loaded_at = 0.0
+
+    def _get_zones(self) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        if now - self._zones_loaded_at < 3.0:
+            return self._zones_cache
+        db = SessionLocal()
+        try:
+            zones = db.query(Zone).filter(Zone.camera_id == self.camera_id).all()
+            self._zones_cache = [
+                {
+                    "id": z.id,
+                    "name": z.name,
+                    "zone_type": z.zone_type,
+                    "polygon_json": z.polygon_json,
+                    "color": z.color,
+                    "enabled": z.enabled,
+                    "overrides_json": z.overrides_json,
+                    "schedules": [
+                        {
+                            "days_of_week": s.days_of_week,
+                            "start_time": s.start_time,
+                            "end_time": s.end_time,
+                            "enabled": s.enabled,
+                        }
+                        for s in z.schedules
+                    ],
+                }
+                for z in zones
+            ]
+            self._zones_loaded_at = now
+        finally:
+            db.close()
+        return self._zones_cache
+
+    def _serialize_analysis(self, a: FrameAnalysis) -> dict[str, Any]:
+        return {
+            "camera_id": a.camera_id,
+            "timestamp": a.timestamp,
+            "frame_index": a.frame_index,
+            "width": a.width,
+            "height": a.height,
+            "fps": a.fps,
+            "inference_ms": round(a.inference_ms, 1),
+            "crowd_count": a.crowd_count,
+            "mean_speed": round(a.mean_speed, 3),
+            "anomaly_score": a.anomaly_score,
+            "status": self.capture.status,
+            "last_error": self.capture.last_error,
+            "tracks": [
+                {
+                    "track_id": t.track_id,
+                    "class_name": t.class_name,
+                    "bbox": [round(v, 1) for v in t.bbox],
+                    "confidence": t.confidence,
+                    "speed_hps": t.speed_hps,
+                    "direction_deg": t.direction_deg,
+                    "activity": t.activity,
+                    "in_zones": t.in_zones,
+                    "entry_direction": t.entry_direction,
+                    "has_pose": t.pose is not None,
+                    "torso_angle_deg": t.pose.torso_angle_deg if t.pose else None,
+                    "hands_count": len(t.hands),
+                    "hands_raised": any(h.raised for h in t.hands),
+                    "nearby_objects": sorted({o for h in t.hands for o in h.nearby_objects}),
+                    "face_status": t.face.status if t.face else "not visible",
+                    "head_direction": t.face.head_direction if t.face else "not visible",
+                    "face_covered": t.face.covered if t.face else False,
+                }
+                for t in a.tracks
+            ],
+            "weapons": [
+                {
+                    "class_name": w.class_name,
+                    "group_type": w.group_type,
+                    "length_class": w.length_class,
+                    "confidence": w.confidence,
+                    "linked_track_id": w.linked_track_id,
+                    "linked_hand": w.linked_hand,
+                    "source_model": w.source_model,
+                    "consecutive_hits": w.consecutive_hits,
+                    "window_size": w.window_size,
+                }
+                for w in a.weapons
+            ],
+            "events": a.events,
+        }
+
+    def render_frame_jpeg(
+        self,
+        show_boxes: bool = True,
+        show_ids: bool = True,
+        show_skeleton: bool = True,
+        show_hands: bool = True,
+        show_zones: bool = True,
+        show_trails: bool = True,
+        blur_faces: bool | None = None,
+    ) -> bytes | None:
+        with self._lock:
+            raw = self.latest_raw_frame
+            analysis_obj = getattr(self, "_latest_analysis_obj", None)
+        if raw is None or analysis_obj is None:
+            return None
+        use_blur = bool(config_manager.get("system.privacy_blur_faces", False)) if blur_faces is None else blur_faces
+        overlay_img = render_overlay(
+            raw,
+            analysis_obj,
+            zones=self._get_zones(),
+            show_boxes=show_boxes,
+            show_ids=show_ids,
+            show_skeleton=show_skeleton,
+            show_hands=show_hands,
+            show_zones=show_zones,
+            show_trails=show_trails,
+            blur_faces=use_blur,
+        )
+        quality = int(config_manager.get("system.jpeg_quality", 75))
+        ok, buf = cv2.imencode(".jpg", overlay_img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        return buf.tobytes() if ok else None
+
+    def _run(self) -> None:
+        fps_t0 = time.monotonic()
+        fps_cnt = 0
+        while not self._stop.is_set():
+            pkt = self.capture.get_latest(timeout=0.15)
+            now_mono = time.monotonic()
+            if pkt is None:
+                # Periodically update offline camera status in DB
+                if now_mono - self._last_db_sync > 3.0:
+                    self._sync_camera_status()
+                continue
+
+            frame_skip = max(1, int(config_manager.get("system.frame_skip", 1)))
+            if frame_skip > 1 and (pkt.frame_index % frame_skip != 0):
+                continue
+
+            t0 = time.perf_counter()
+            frame = pkt.frame
+            zones = self._get_zones()
+
+            # Pipeline order: detect -> track -> pose -> hands/face -> weapon link -> action -> anomaly -> rules -> alerts
+            detections = self.shared.detector.detect(frame)
+            tracks = self.tracker.update(frame, detections, pkt.timestamp)
+            self.shared.pose.estimate(frame, tracks)
+            self.shared.hands.analyze(frame, tracks, detections)
+            self.shared.face.analyze(frame, tracks)
+            weapons = self.shared.weapons.detect(frame, detections, tracks)
+            action_events = self.shared.actions.evaluate(self.camera_id, tracks, pkt.timestamp)
+
+            persons = [t for t in tracks if t.class_name == "person"]
+            mean_speed = (sum(p.speed_hps for p in persons) / len(persons)) if persons else 0.0
+            raised_cnt = sum(1 for p in persons if any(h.raised for h in p.hands))
+            anomaly_score = self.shared.anomaly.score(
+                self.camera_id,
+                [float(len(persons)), float(mean_speed), float(max((p.speed_hps for p in persons), default=0.0)), float(len(weapons)), float(raised_cnt)],
+            )
+
+            rule_events = self.shared.rules.evaluate(
+                camera_id=self.camera_id,
+                camera_name=self.camera_name,
+                frame_w=pkt.width,
+                frame_h=pkt.height,
+                tracks=tracks,
+                weapons=weapons,
+                zones=zones,
+                timestamp=pkt.timestamp,
+            )
+            all_events = action_events + rule_events
+
+            if anomaly_score is not None and anomaly_score >= self.shared.anomaly.threshold:
+                all_events.append({
+                    "camera_id": self.camera_id,
+                    "zone_id": None,
+                    "event_type": "anomaly",
+                    "label": "Possible Unusual Activity",
+                    "severity": "medium",
+                    "confidence": anomaly_score,
+                    "track_ids": [p.track_id for p in persons],
+                    "is_uncertain": True,
+                    "explanation": {
+                        "rule": "lstm_autoencoder",
+                        "model": "lstm_autoencoder",
+                        "anomaly_score": anomaly_score,
+                        "threshold": self.shared.anomaly.threshold,
+                        "reason": f"LSTM autoencoder reconstruction score {anomaly_score:.2f} exceeded adaptive threshold {self.shared.anomaly.threshold:.2f}.",
+                    },
+                    "summary_text": f"Review required: Possible Unusual Activity (MEDIUM) on {self.camera_name}. Anomaly score {anomaly_score:.2f} > {self.shared.anomaly.threshold:.2f}.",
+                    "cooldown_key": f"anomaly:{self.camera_id}",
+                    "timestamp": pkt.timestamp,
+                })
+
+            for p in persons:
+                self.heatmap_points.append((round(p.foot_point[0] / max(1, pkt.width), 3), round(p.foot_point[1] / max(1, pkt.height), 3)))
+
+            inf_ms = (time.perf_counter() - t0) * 1000.0
+            self.inference_latencies.append(inf_ms)
+            self.processed_frames += 1
+            fps_cnt += 1
+            elapsed = time.monotonic() - fps_t0
+            if elapsed >= 1.0:
+                self.fps = round(fps_cnt / elapsed, 2)
+                fps_t0 = time.monotonic()
+                fps_cnt = 0
+
+            analysis = FrameAnalysis(
+                camera_id=self.camera_id,
+                timestamp=pkt.timestamp,
+                frame_index=pkt.frame_index,
+                width=pkt.width,
+                height=pkt.height,
+                fps=self.fps,
+                inference_ms=inf_ms,
+                detections=detections,
+                tracks=tracks,
+                weapons=weapons,
+                crowd_count=len(persons),
+                mean_speed=mean_speed,
+                anomaly_score=anomaly_score,
+                events=[{"event_type": e["event_type"], "label": e["label"], "severity": e["severity"]} for e in all_events],
+            )
+
+            blur_faces = bool(config_manager.get("system.privacy_blur_faces", False))
+            overlay_img = render_overlay(frame, analysis, zones=zones, blur_faces=blur_faces)
+            ok, jpg = cv2.imencode(".jpg", overlay_img, [int(cv2.IMWRITE_JPEG_QUALITY), int(config_manager.get("system.jpeg_quality", 75))])
+
+            serialized = self._serialize_analysis(analysis)
+            with self._lock:
+                self.latest_raw_frame = frame
+                self._latest_analysis_obj = analysis
+                if ok:
+                    self.latest_jpeg = jpg.tobytes()
+                self.latest_analysis = serialized
+
+            self.shared.broadcast_detection(serialized)
+
+            # Persist events/alerts
+            if all_events:
+                db = SessionLocal()
+                try:
+                    for ev in all_events:
+                        self.shared.alert_manager.process_event(
+                            db=db,
+                            event=ev,
+                            frame=overlay_img,
+                            get_buffer_fn=self.capture.get_buffer_snapshot,
+                            fps=max(5.0, self.capture.fps or 10.0),
+                        )
+                finally:
+                    db.close()
+
+            # Periodically save summarized tracks & camera status
+            if now_mono - self._last_track_save > 5.0 and tracks:
+                self._save_tracks(tracks)
+                self._last_track_save = now_mono
+            if now_mono - self._last_db_sync > 3.0:
+                self._sync_camera_status()
+
+    def _save_tracks(self, tracks) -> None:
+        db = SessionLocal()
+        try:
+            for t in tracks:
+                rec = (
+                    db.query(TrackRecord)
+                    .filter(TrackRecord.camera_id == self.camera_id, TrackRecord.track_id == t.track_id)
+                    .first()
+                )
+                now_dt = datetime.fromtimestamp(t.last_seen, tz=timezone.utc)
+                traj = [[p[0], p[1]] for p in t.trajectory[-20:]]
+                if rec:
+                    rec.last_seen = now_dt
+                    rec.max_speed = max(rec.max_speed, t.speed_hps)
+                    rec.last_activity = t.activity
+                    rec.trajectory_json = traj
+                else:
+                    db.add(
+                        TrackRecord(
+                            camera_id=self.camera_id,
+                            track_id=t.track_id,
+                            class_name=t.class_name,
+                            first_seen=datetime.fromtimestamp(t.first_seen, tz=timezone.utc),
+                            last_seen=now_dt,
+                            max_speed=t.speed_hps,
+                            last_activity=t.activity,
+                            trajectory_json=traj,
+                        )
+                    )
+            db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+
+    def _sync_camera_status(self) -> None:
+        self._last_db_sync = time.monotonic()
+        db = SessionLocal()
+        try:
+            cam = db.query(Camera).filter(Camera.id == self.camera_id).first()
+            if cam:
+                cam.status = self.capture.status
+                cam.fps = self.fps
+                cam.width = self.capture.width
+                cam.height = self.capture.height
+                if self.capture.last_frame_time > 0:
+                    cam.last_seen_at = datetime.fromtimestamp(self.capture.last_frame_time, tz=timezone.utc)
+                db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+
+
+class WSHub:
+    """Thread-safe WebSocket broadcast hub for alerts, detections, and sensor updates."""
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._clients: set[Any] = set()
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    async def register(self, ws: Any) -> None:
+        await ws.accept()
+        self._clients.add(ws)
+
+    def unregister(self, ws: Any) -> None:
+        self._clients.discard(ws)
+
+    def broadcast(self, channel: str, payload: dict[str, Any]) -> None:
+        if not self._loop or not self._clients:
+            return
+        msg = json.dumps({"channel": channel, "data": payload}, default=str)
+        asyncio.run_coroutine_threadsafe(self._send_all(msg), self._loop)
+
+    async def _send_all(self, msg: str) -> None:
+        dead = []
+        for ws in list(self._clients):
+            try:
+                await ws.send_text(msg)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._clients.discard(ws)
+
+
+class PipelineManager:
+    def __init__(self) -> None:
+        self.ws_hub = WSHub()
+        self.detector = YoloDetector()
+        self.pose = YoloPoseEstimator()
+        self.hands = MediaPipeHandAnalyzer()
+        self.face = MediaPipeFaceAnalyzer()
+        self.weapons = WeaponDetector()
+        self.actions = ActionRecognizer()
+        self.anomaly = AnomalyDetector()
+        self.fusion = SensorFusionEngine()
+        self.rules = RuleEngine()
+        self.evidence = EvidenceManager()
+        self.alert_manager = AlertManager(
+            evidence_manager=self.evidence,
+            fusion_engine=self.fusion,
+            on_alert_callback=lambda payload: self.ws_hub.broadcast("alert", payload),
+        )
+        self.pipelines: dict[int, CameraPipeline] = {}
+        self._lock = threading.Lock()
+        self._last_det_broadcast: dict[int, float] = {}
+
+    def broadcast_detection(self, payload: dict[str, Any]) -> None:
+        cid = int(payload.get("camera_id", 0))
+        now = time.monotonic()
+        if now - self._last_det_broadcast.get(cid, 0.0) < 0.25:
+            return
+        self._last_det_broadcast[cid] = now
+        self.ws_hub.broadcast("detection", payload)
+
+    def start_enabled_cameras(self) -> None:
+        db = SessionLocal()
+        try:
+            self.sync_model_statuses(db)
+            cams = db.query(Camera).filter(Camera.enabled.is_(True)).all()
+            for cam in cams:
+                self.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri)
+        finally:
+            db.close()
+
+    def start_camera(self, camera_id: int, name: str, source_type: str, source_uri: str) -> None:
+        with self._lock:
+            existing = self.pipelines.get(camera_id)
+            if existing:
+                existing.stop()
+            p = CameraPipeline(camera_id, name, source_type, source_uri, self)
+            self.pipelines[camera_id] = p
+            p.start()
+
+    def stop_camera(self, camera_id: int) -> None:
+        with self._lock:
+            existing = self.pipelines.pop(camera_id, None)
+            if existing:
+                existing.stop()
+
+    def stop_all(self) -> None:
+        with self._lock:
+            for p in list(self.pipelines.values()):
+                p.stop()
+            self.pipelines.clear()
+
+    def refresh_zones(self, camera_id: int) -> None:
+        p = self.pipelines.get(camera_id)
+        if p:
+            p.refresh_zones()
+
+    def get_model_healths(self) -> list[ModelHealth]:
+        return [
+            self.detector.health(),
+            ByteTrackTracker().health(),
+            self.pose.health(),
+            self.hands.health(),
+            self.face.health(),
+            self.weapons.health(),
+            self.actions.health(),
+            self.anomaly.health(),
+            self.fusion.health(),
+        ]
+
+    def sync_model_statuses(self, db: Session) -> None:
+        for mh in self.get_model_healths():
+            rec = db.query(ModelVersion).filter(ModelVersion.model_key == mh.model_key).first()
+            if rec:
+                rec.provider = mh.provider
+                rec.version = mh.version
+                rec.file_path = mh.file_path
+                rec.status = mh.status
+                rec.details = mh.details
+                rec.metrics_json = {**(rec.metrics_json or {}), **(mh.metrics or {})}
+            else:
+                db.add(
+                    ModelVersion(
+                        model_key=mh.model_key,
+                        provider=mh.provider,
+                        version=mh.version,
+                        file_path=mh.file_path,
+                        status=mh.status,
+                        details=mh.details,
+                        metrics_json=mh.metrics or {},
+                        is_active=True,
+                    )
+                )
+        db.commit()
+
+    def get_combined_heatmap(self) -> list[list[float]]:
+        pts: list[list[float]] = []
+        for p in list(self.pipelines.values()):
+            pts.extend([[x, y] for x, y in list(p.heatmap_points)[-500:]])
+        return pts
+
+    def reload_config(self) -> None:
+        self.detector.reload_config()
+
+
+pipeline_manager = PipelineManager()

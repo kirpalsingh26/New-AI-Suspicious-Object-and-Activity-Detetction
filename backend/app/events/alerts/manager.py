@@ -1,0 +1,180 @@
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+import numpy as np
+from sqlalchemy.orm import Session
+
+from app.core.config import config_manager
+from app.db.models import Alert, Camera, EventRecord, SensorReading
+from app.events.evidence.manager import EvidenceManager
+from app.events.fusion.engine import SensorFusionEngine
+
+logger = logging.getLogger(__name__)
+
+
+class AlertManager:
+    """Handles cooldown deduplication, sensor fusion, cross-camera correlation, persistence & evidence."""
+
+    def __init__(
+        self,
+        evidence_manager: EvidenceManager,
+        fusion_engine: SensorFusionEngine,
+        on_alert_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.evidence_manager = evidence_manager
+        self.fusion_engine = fusion_engine
+        self.on_alert_callback = on_alert_callback
+        self._last_fired: dict[str, float] = {}
+
+    def process_event(
+        self,
+        db: Session,
+        event: dict[str, Any],
+        frame: np.ndarray | None = None,
+        get_buffer_fn: Callable[[float | None], list[tuple[float, np.ndarray]]] | None = None,
+        fps: float = 10.0,
+    ) -> Alert | None:
+        now_ts = float(event.get("timestamp", time.time()))
+        cooldown_key = str(event.get("cooldown_key") or f"{event['event_type']}:{event['camera_id']}")
+        cooldown_s = float(config_manager.get("system.alert_cooldown_seconds", 20))
+
+        last = self._last_fired.get(cooldown_key)
+        if last is not None and (now_ts - last) < cooldown_s:
+            return None
+        self._last_fired[cooldown_key] = now_ts
+
+        camera_id = int(event["camera_id"])
+        cam = db.query(Camera).filter(Camera.id == camera_id).first()
+        zone_group = cam.zone_group if cam else "default"
+
+        # Pull recent sensor readings matching zone_group or camera_id
+        window_s = float(config_manager.get("models.sensor_fusion.time_window_seconds", 10))
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=window_s)
+        readings = (
+            db.query(SensorReading)
+            .filter(
+                SensorReading.timestamp >= cutoff,
+                (SensorReading.camera_id == camera_id) | (SensorReading.zone_name == zone_group),
+            )
+            .order_by(SensorReading.timestamp.desc())
+            .limit(20)
+            .all()
+        )
+        reading_dicts = [
+            {
+                "id": r.id,
+                "sensor_id": r.sensor_id,
+                "zone_name": r.zone_name,
+                "motion_detected": r.motion_detected,
+                "distance_cm": r.distance_cm,
+                "is_simulated": r.is_simulated,
+                "timestamp": r.timestamp.isoformat(),
+            }
+            for r in readings
+        ]
+
+        event = self.fusion_engine.fuse(dict(event), reading_dicts)
+
+        # Cross-camera correlation by zone_group and time window
+        corr_window = float(config_manager.get("system.cross_camera_window_seconds", 15))
+        corr_cutoff = datetime.now(timezone.utc) - timedelta(seconds=corr_window)
+        corr_group_id: str | None = None
+        related = (
+            db.query(EventRecord)
+            .join(Camera, EventRecord.camera_id == Camera.id)
+            .filter(
+                EventRecord.camera_id != camera_id,
+                Camera.zone_group == zone_group,
+                EventRecord.created_at >= corr_cutoff,
+            )
+            .order_by(EventRecord.created_at.desc())
+            .first()
+        )
+        if related:
+            corr_group_id = related.correlation_group_id or f"corr-{uuid.uuid4().hex[:8]}"
+            if not related.correlation_group_id:
+                related.correlation_group_id = corr_group_id
+                db.add(related)
+            expl = dict(event.get("explanation") or {})
+            expl["cross_camera"] = {
+                "correlation_group_id": corr_group_id,
+                "related_event_id": related.id,
+                "related_camera_id": related.camera_id,
+                "zone_group": zone_group,
+            }
+            event["explanation"] = expl
+
+        ev_rec = EventRecord(
+            camera_id=camera_id,
+            zone_id=event.get("zone_id"),
+            event_type=event["event_type"],
+            label=event["label"],
+            severity=event["severity"],
+            confidence=float(event.get("confidence", 0.0)),
+            track_ids_json=event.get("track_ids") or [],
+            explanation_json=event.get("explanation") or {},
+            summary_text=event.get("summary_text", ""),
+            is_uncertain=bool(event.get("is_uncertain", False)),
+            correlation_group_id=corr_group_id,
+            start_time=datetime.fromtimestamp(now_ts, tz=timezone.utc),
+        )
+        db.add(ev_rec)
+        db.commit()
+        db.refresh(ev_rec)
+
+        alert = Alert(
+            event_id=ev_rec.id,
+            camera_id=camera_id,
+            severity=ev_rec.severity,
+            title=ev_rec.label,
+            message=ev_rec.summary_text,
+            status="open",
+            cooldown_key=cooldown_key,
+        )
+        db.add(alert)
+        db.commit()
+        db.refresh(alert)
+
+        snapshot_name = self.evidence_manager.save_snapshot(alert.id, frame) if frame is not None else None
+        evidence = self.evidence_manager.create_evidence_record(
+            db=db,
+            alert_id=alert.id,
+            event_id=ev_rec.id,
+            snapshot_name=snapshot_name,
+            metadata={"camera_id": camera_id, "event_type": ev_rec.event_type, "explanation": ev_rec.explanation_json},
+            sensor_snapshot=reading_dicts,
+        )
+
+        if get_buffer_fn is not None:
+            self.evidence_manager.schedule_clip_capture(
+                evidence_id=evidence.id,
+                alert_id=alert.id,
+                event_ts=now_ts,
+                get_buffer_fn=get_buffer_fn,
+                fps=fps,
+            )
+
+        if self.on_alert_callback:
+            try:
+                self.on_alert_callback({
+                    "id": alert.id,
+                    "event_id": ev_rec.id,
+                    "camera_id": camera_id,
+                    "severity": alert.severity,
+                    "title": alert.title,
+                    "message": alert.message,
+                    "status": alert.status,
+                    "event_type": ev_rec.event_type,
+                    "confidence": ev_rec.confidence,
+                    "is_uncertain": ev_rec.is_uncertain,
+                    "created_at": alert.created_at.isoformat(),
+                })
+            except Exception:
+                logger.exception("Error invoking alert callback")
+
+        return alert
