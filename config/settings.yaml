@@ -65,12 +65,26 @@ models:
     window_frames: 10
     hand_link_radius_ratio: 0.35
     require_hand_link: false
+    override_coco_classes:
+    - cell phone
+    - remote
+    override_min_confidence: 0.45
+    override_iou_threshold: 0.35
   actions:
-    provider: heuristic_pose_window
-    model_path: ml/models/violence_model.pt
+    provider: pose_weapon_gru
+    model_path: ml/models/action_model.pt
+    sequence_length: 16
     window_seconds: 2.0
     threshold: 0.65
     windows_required: 2
+    classes:
+    - normal
+    - punching
+    - slapping
+    - kicking
+    - stabbing
+    - shooting_pose
+    enabled_classes: []
   anomaly:
     provider: lstm_autoencoder
     model_path: ml/models/anomaly_lstm.pt

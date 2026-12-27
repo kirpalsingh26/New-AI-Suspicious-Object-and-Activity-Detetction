@@ -36,6 +36,51 @@ from app.vision.weapons.detector import WeaponDetector
 logger = logging.getLogger(__name__)
 
 
+def _box_iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0.0:
+        return 0.0
+    aa = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    ab = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    return inter / max(1e-6, aa + ab - inter)
+
+
+def suppress_conflicting_coco_detections(
+    detections: list[Any],
+    tracks: list[Any],
+    weapons: list[Any],
+    override_classes: set[str] | None = None,
+    min_weapon_conf: float | None = None,
+    iou_thresh: float | None = None,
+) -> tuple[list[Any], list[Any]]:
+    """When a confident weapon box overlaps a COCO 'cell phone' or 'remote' on the same object,
+    suppress the misclassified COCO detection/track so the weapon label takes precedence.
+    """
+    if not weapons:
+        return detections, tracks
+    cfg = config_manager.get("models.weapons", {}) or {}
+    targets = override_classes if override_classes is not None else set(
+        str(c).lower() for c in (cfg.get("override_coco_classes") or ["cell phone", "remote"])
+    )
+    min_conf = float(min_weapon_conf if min_weapon_conf is not None else cfg.get("override_min_confidence", 0.45))
+    min_iou = float(iou_thresh if iou_thresh is not None else cfg.get("override_iou_threshold", 0.35))
+
+    strong_weapons = [w for w in weapons if float(w.confidence) >= min_conf]
+    if not strong_weapons:
+        return detections, tracks
+
+    def _conflicts(class_name: str, bbox: tuple[float, float, float, float]) -> bool:
+        if class_name.lower() not in targets:
+            return False
+        return any(_box_iou(bbox, w.bbox) >= min_iou for w in strong_weapons)
+
+    kept_dets = [d for d in detections if not _conflicts(d.class_name, d.bbox)]
+    kept_tracks = [t for t in tracks if not _conflicts(t.class_name, t.bbox)]
+    return kept_dets, kept_tracks
+
+
 class CameraPipeline:
     """Runs inference for a single camera separately from capture and web serving."""
 
@@ -249,7 +294,7 @@ class CameraPipeline:
                 self._last_seek_epoch = pkt.seek_epoch
                 self.tracker = ByteTrackTracker()
 
-            # Pipeline order: detect -> track -> pose -> hands/face -> weapon link -> action -> anomaly -> rules -> alerts
+            # Pipeline order: detect -> track -> pose -> hands/face -> weapon link -> override cell phone -> action -> anomaly -> rules -> alerts
             active_detector = self.shared.aerial_detector if self.detector_mode == "aerial" else self.shared.detector
             detections = active_detector.detect(frame)
             tracks = self.tracker.update(frame, detections, pkt.timestamp)
@@ -262,7 +307,9 @@ class CameraPipeline:
                 self.shared.hands.analyze(frame, tracks, detections)
                 self.shared.face.analyze(frame, tracks)
                 weapons = self.shared.weapons.detect(frame, detections, tracks)
-                action_events = self.shared.actions.evaluate(self.camera_id, tracks, pkt.timestamp)
+                # Override misclassified COCO "cell phone"/"remote" overlapping a confident weapon on the same object
+                detections, tracks = suppress_conflicting_coco_detections(detections, tracks, weapons)
+                action_events = self.shared.actions.evaluate(self.camera_id, tracks, pkt.timestamp, weapons=weapons)
 
             persons = [t for t in tracks if t.class_name in {"person", "pedestrian", "people"}]
             mean_speed = (sum(p.speed_hps for p in persons) / len(persons)) if persons else 0.0

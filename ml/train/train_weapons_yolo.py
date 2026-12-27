@@ -1,25 +1,22 @@
-"""Fine-tune a custom 7-class YOLO weapon detector saved to ml/models/weapons.pt.
+"""Fine-tune a custom 6-class YOLO weapon detector saved to ml/models/weapons.pt.
 
 Never replaces ml/models/yolo11n.pt (the person / general CCTV detector).
 
-Target classes (recommended data.yaml names):
+Exact target classes (data.yaml produced by ml/data/prepare_weapons_dataset.py):
   0: handgun
-  1: long gun
+  1: long_gun
   2: knife
   3: scissors
   4: bat
-  5: stick
-  6: axe
+  5: axe
 
-Hard negatives (strongly recommended to suppress false alarms):
-  Include images of people holding:
-    phone, pen, bottle, umbrella, remote, empty hand
-  Place them in train/images/ (and val/images/) with EMPTY .txt label files
-  in train/labels/ (background-only examples).
+Hard negatives (empty .txt label files included in train/val/test):
+  phone, remote, pen, bottle, umbrella, tool, empty hand
 
 Split discipline:
-  Keep all frames from the same source video strictly inside the same split
-  (train vs val vs test). Never split randomly by frame.
+  Split strictly by source video/prefix so test data is unseen.
+  Real per-class precision, recall, F1, mAP50, mAP50-95, and confusion matrix
+  are written to docs/weapons_eval.json.
 """
 from __future__ import annotations
 
@@ -34,11 +31,12 @@ from ultralytics import YOLO
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BASE = ROOT / "ml" / "models" / "yolo11n.pt"
 DEFAULT_OUT = ROOT / "ml" / "models" / "weapons.pt"
+TARGET_CLASSES = ["handgun", "long_gun", "knife", "scissors", "bat", "axe"]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data", required=True, help="Path to YOLO data.yaml (must include train, val, and ideally test splits)")
+    parser.add_argument("--data", required=True, help="Path to YOLO data.yaml (train/val/test splits)")
     parser.add_argument("--base", default=str(DEFAULT_BASE), help="Pretrained base weights (kept untouched)")
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--imgsz", type=int, default=640)
@@ -96,26 +94,46 @@ def main() -> None:
     names = val.names or {}
     for idx, cls_idx in enumerate(val.box.ap_class_index):
         cname = str(names.get(int(cls_idx), str(cls_idx)))
+        p = float(val.box.p[idx])
+        r = float(val.box.r[idx])
+        f1 = (2.0 * p * r / (p + r)) if (p + r) > 0 else 0.0
         per_class[cname] = {
-            "precision": round(float(val.box.p[idx]), 4),
-            "recall": round(float(val.box.r[idx]), 4),
+            "precision": round(p, 4),
+            "recall": round(r, 4),
+            "f1": round(f1, 4),
             "mAP50": round(float(val.box.ap50[idx]), 4),
             "mAP50_95": round(float(val.box.ap[idx]), 4),
         }
 
+    cm_matrix = None
+    cm_labels = None
+    if getattr(val, "confusion_matrix", None) is not None and getattr(val.confusion_matrix, "matrix", None) is not None:
+        cm_matrix = [[int(x) for x in row] for row in val.confusion_matrix.matrix.tolist()]
+        cm_labels = [str(names.get(i, str(i))) for i in range(len(names))] + ["background"]
+
+    overall_p = float(val.box.mp)
+    overall_r = float(val.box.mr)
+    overall_f1 = (2.0 * overall_p * overall_r / (overall_p + overall_r)) if (overall_p + overall_r) > 0 else 0.0
+
     report = {
+        "target_classes": TARGET_CLASSES,
         "eval_split": eval_split,
         "epochs": args.epochs,
         "imgsz": args.imgsz,
         "device": args.device,
         "training_seconds": round(elapsed_s, 1),
         "overall": {
-            "precision": round(float(val.box.mp), 4),
-            "recall": round(float(val.box.mr), 4),
+            "precision": round(overall_p, 4),
+            "recall": round(overall_r, 4),
+            "f1": round(overall_f1, 4),
             "mAP50": round(float(val.box.map50), 4),
             "mAP50_95": round(float(val.box.map), 4),
         },
         "per_class": per_class,
+        "confusion_matrix": {
+            "labels": cm_labels,
+            "matrix": cm_matrix,
+        },
         "weights_path": str(out_path),
     }
     report_path = ROOT / "docs" / "weapons_eval.json"
