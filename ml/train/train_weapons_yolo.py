@@ -146,9 +146,12 @@ def main() -> None:
     overall_r = float(val.box.mr)
     overall_f1 = (2.0 * overall_p * overall_r / (overall_p + overall_r)) if (overall_p + overall_r) > 0 else 0.0
 
+    trained_classes = [str(names.get(i, str(i))) for i in range(len(names))]
+    untrained_classes = [c for c in TARGET_CLASSES if c not in trained_classes]
     report = {
         "base_model": args.base,
-        "target_classes": TARGET_CLASSES,
+        "trained_classes": trained_classes,
+        "untrained_classes": untrained_classes,
         "eval_split": eval_split,
         "epochs": args.epochs,
         "imgsz": args.imgsz,
