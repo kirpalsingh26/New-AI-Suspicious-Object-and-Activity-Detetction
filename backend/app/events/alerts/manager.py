@@ -119,7 +119,11 @@ class AlertManager:
             existing = (
                 db.query(Alert)
                 .options(joinedload(Alert.event))
-                .filter(Alert.camera_id == camera_id, Alert.cooldown_key == cooldown_key)
+                .filter(
+                    Alert.camera_id == camera_id,
+                    Alert.cooldown_key == cooldown_key,
+                    Alert.status == "open",
+                )
                 .order_by(Alert.created_at.asc())
                 .first()
             )
@@ -159,6 +163,11 @@ class AlertManager:
                     except Exception:
                         logger.exception("Error invoking alert callback for updated weapon alert")
                 return existing
+            # No open alert to upsert: enforce normal cooldown before creating a new row
+            last = self._last_fired.get(cooldown_key)
+            if last is not None and (now_ts - last) < cooldown_s:
+                return None
+            self._last_fired[cooldown_key] = now_ts
 
         ev_rec = EventRecord(
             camera_id=camera_id,
