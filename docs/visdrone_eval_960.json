@@ -1,0 +1,80 @@
+{
+  "imgsz": 960,
+  "batch": 8,
+  "device": "mps",
+  "epochs": 1,
+  "total_wall_seconds": 269.1,
+  "epoch_time_seconds": 260.9,
+  "peak_rss_mb": 1005.8,
+  "mps_current_allocated_mb": 50.8,
+  "mps_driver_allocated_mb": 2167.7,
+  "val_metrics": {
+    "precision": 0.3426,
+    "recall": 0.259,
+    "mAP50": 0.2161,
+    "mAP50_95": 0.12
+  },
+  "per_class": {
+    "pedestrian": {
+      "precision": 0.3346,
+      "recall": 0.3789,
+      "mAP50": 0.2888,
+      "mAP50_95": 0.1237
+    },
+    "people": {
+      "precision": 0.3731,
+      "recall": 0.2472,
+      "mAP50": 0.1967,
+      "mAP50_95": 0.0585
+    },
+    "bicycle": {
+      "precision": 0.319,
+      "recall": 0.024,
+      "mAP50": 0.035,
+      "mAP50_95": 0.0158
+    },
+    "car": {
+      "precision": 0.3607,
+      "recall": 0.7851,
+      "mAP50": 0.6738,
+      "mAP50_95": 0.4386
+    },
+    "van": {
+      "precision": 0.3011,
+      "recall": 0.2856,
+      "mAP50": 0.2277,
+      "mAP50_95": 0.1458
+    },
+    "truck": {
+      "precision": 0.3502,
+      "recall": 0.1853,
+      "mAP50": 0.1479,
+      "mAP50_95": 0.0975
+    },
+    "tricycle": {
+      "precision": 0.3516,
+      "recall": 0.0929,
+      "mAP50": 0.0947,
+      "mAP50_95": 0.0565
+    },
+    "awning-tricycle": {
+      "precision": 0.2458,
+      "recall": 0.0092,
+      "mAP50": 0.029,
+      "mAP50_95": 0.0204
+    },
+    "bus": {
+      "precision": 0.3937,
+      "recall": 0.3187,
+      "mAP50": 0.2416,
+      "mAP50_95": 0.1634
+    },
+    "motor": {
+      "precision": 0.3966,
+      "recall": 0.2632,
+      "mAP50": 0.2256,
+      "mAP50_95": 0.0794
+    }
+  },
+  "best_pt": "/Users/kirpalsingh/Desktop/Khushi Project/ml/runs/visdrone_1ep_960/weights/best.pt"
+}

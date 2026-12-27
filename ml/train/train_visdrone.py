@@ -29,22 +29,37 @@ def main() -> None:
     parser.add_argument("--name", default="visdrone_yolo11n")
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--patience", type=int, default=15, help="Early stopping patience in epochs")
+    parser.add_argument("--save-period", type=int, default=5, help="Save checkpoint every N epochs")
+    parser.add_argument("--resume", action="store_true", help="Resume training from last.pt checkpoint")
+    parser.add_argument("--checkpoint", default=None, help="Explicit last.pt path when using --resume")
     args = parser.parse_args()
 
     t0 = time.perf_counter()
-    model = YOLO(args.base)
-    results = model.train(
-        data=args.data,
-        epochs=args.epochs,
-        imgsz=args.imgsz,
-        batch=args.batch,
-        device=args.device,
-        project=str(ROOT / "ml" / "runs"),
-        name=args.name,
-        workers=args.workers,
-        exist_ok=True,
-        plots=True,
-    )
+    if args.resume:
+        ckpt = Path(args.checkpoint) if args.checkpoint else (ROOT / "ml" / "runs" / args.name / "weights" / "last.pt")
+        if not ckpt.exists():
+            raise SystemExit(f"Checkpoint not found for --resume: {ckpt}")
+        model = YOLO(str(ckpt))
+        results = model.train(resume=True)
+    else:
+        model = YOLO(args.base)
+        results = model.train(
+            data=args.data,
+            epochs=args.epochs,
+            imgsz=args.imgsz,
+            batch=args.batch,
+            device=args.device,
+            project=str(ROOT / "ml" / "runs"),
+            name=args.name,
+            workers=args.workers,
+            patience=args.patience,
+            save_period=args.save_period,
+            cos_lr=True,
+            close_mosaic=10,
+            exist_ok=True,
+            plots=True,
+        )
     elapsed_s = time.perf_counter() - t0
 
     save_dir = Path(results.save_dir)
