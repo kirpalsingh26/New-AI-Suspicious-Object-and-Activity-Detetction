@@ -1,8 +1,9 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { Plus, Trash2, Upload, Video, VideoOff } from 'lucide-react';
-import { apiFetch, authMediaUrl, Camera, User } from '../api/client';
+import { Alert, apiFetch, authMediaUrl, Camera, User } from '../api/client';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
+import { Badge, Button, Card, CardHeader, Modal, Toggle } from '../components/ui';
 
 interface LiveState {
   camera_id: number;
@@ -30,10 +31,31 @@ interface LiveState {
   }>;
 }
 
+const TOGGLE_LABELS: Array<{ key: keyof OverlayToggles; label: string }> = [
+  { key: 'boxes', label: 'Boxes' },
+  { key: 'ids', label: 'Track IDs' },
+  { key: 'skeleton', label: 'Skeleton' },
+  { key: 'hands', label: 'Hands' },
+  { key: 'zones', label: 'Zones' },
+  { key: 'trails', label: 'Trails' },
+  { key: 'blur_faces', label: 'Blur faces' },
+];
+
+interface OverlayToggles {
+  boxes: boolean;
+  ids: boolean;
+  skeleton: boolean;
+  hands: boolean;
+  zones: boolean;
+  trails: boolean;
+  blur_faces: boolean;
+}
+
 export function LiveSurveillancePage({ user }: { user: User }) {
   const [cameras, setCameras] = useState<Camera[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [liveState, setLiveState] = useState<LiveState | null>(null);
+  const [recentAlerts, setRecentAlerts] = useState<Alert[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showAdd, setShowAdd] = useState(false);
@@ -45,7 +67,7 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const [newDetectorMode, setNewDetectorMode] = useState<'cctv' | 'aerial'>('cctv');
   const [uploading, setUploading] = useState(false);
 
-  const [toggles, setToggles] = useState({
+  const [toggles, setToggles] = useState<OverlayToggles>({
     boxes: true,
     ids: true,
     skeleton: true,
@@ -60,8 +82,12 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const loadCameras = async () => {
     setError('');
     try {
-      const list = await apiFetch<Camera[]>('/api/cameras');
+      const [list, inc] = await Promise.all([
+        apiFetch<Camera[]>('/api/cameras'),
+        apiFetch<{ items: Alert[] }>('/api/incidents?page=1&page_size=10'),
+      ]);
       setCameras(list);
+      setRecentAlerts(inc.items);
       if (selectedId === null && list.length > 0) setSelectedId(list[0].id);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load cameras');
@@ -78,14 +104,18 @@ export function LiveSurveillancePage({ user }: { user: User }) {
     if (selectedId === null) return;
     const poll = async () => {
       try {
-        const st = await apiFetch<LiveState>(`/api/cameras/${selectedId}/state`);
+        const [st, inc] = await Promise.all([
+          apiFetch<LiveState>(`/api/cameras/${selectedId}/state`),
+          apiFetch<{ items: Alert[] }>('/api/incidents?page=1&page_size=10'),
+        ]);
         setLiveState(st);
+        setRecentAlerts(inc.items);
       } catch {
         // ignore transient poll error
       }
     };
     poll();
-    const id = window.setInterval(poll, 1000);
+    const id = window.setInterval(poll, 1200);
     return () => window.clearInterval(id);
   }, [selectedId]);
 
@@ -157,7 +187,7 @@ export function LiveSurveillancePage({ user }: { user: User }) {
     }
   };
 
-  if (loading) return <LoadingState label="Loading cameras..." />;
+  if (loading) return <LoadingState label="Loading cameras…" />;
 
   const query = Object.entries(toggles)
     .map(([k, v]) => `${k}=${v}`)
@@ -166,192 +196,265 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const selectedCam = cameras.find((c) => c.id === selectedId) || null;
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white">Live Surveillance</h2>
-          <p className="text-xs text-slate-400">Webcam, uploaded video file, or RTSP/IP camera streams with live overlay toggles</p>
+          <h1 className="font-display text-[30px] font-semibold text-ink leading-tight">Live Surveillance</h1>
+          <p className="text-[14.5px] text-muted mt-1">
+            Monitor webcam, uploaded video, or RTSP streams with per-camera CCTV or Aerial (drone) detection.
+          </p>
         </div>
         {canEdit && (
           <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-medium px-3 py-2 rounded-lg cursor-pointer">
-              <Upload className="w-4 h-4 text-cyan-400" />
-              {uploading ? 'Uploading...' : 'Upload Video'}
+            <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-[14px] font-medium bg-card text-ink border border-line hover:bg-subtle hover:border-line-strong ui-transition cursor-pointer">
+              <Upload className="w-4 h-4 text-muted" />
+              {uploading ? 'Uploading…' : 'Upload video'}
               <input type="file" accept="video/*" className="hidden" onChange={handleUpload} disabled={uploading} />
             </label>
-            <button
-              onClick={() => setShowAdd(!showAdd)}
-              className="inline-flex items-center gap-1.5 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold px-3 py-2 rounded-lg cursor-pointer"
-            >
-              <Plus className="w-4 h-4" /> Add Camera
-            </button>
+            <Button variant="primary" onClick={() => setShowAdd(true)}>
+              <Plus className="w-4 h-4" />
+              Add camera
+            </Button>
           </div>
         )}
-      </div>
+      </header>
 
       {error && <ErrorState message={error} onRetry={loadCameras} />}
 
-      {showAdd && (
-        <form onSubmit={handleAddCamera} className="bg-slate-900 border border-slate-700 rounded-xl p-4 grid sm:grid-cols-6 gap-3 items-end">
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Name</label>
-            <input value={newName} onChange={(e) => setNewName(e.target.value)} required placeholder="Front Door" className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white" />
-          </div>
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Source Type</label>
-            <select value={newType} onChange={(e) => setNewType(e.target.value as 'webcam' | 'rtsp' | 'file')} className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white">
-              <option value="webcam">Webcam</option>
-              <option value="rtsp">RTSP / IP Cam</option>
-              <option value="file">Local File Path</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">URI / Index</label>
-            <input value={newUri} onChange={(e) => setNewUri(e.target.value)} required placeholder="0 or rtsp://..." className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white" />
-          </div>
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Zone Group</label>
-            <input value={newZoneGroup} onChange={(e) => setNewZoneGroup(e.target.value)} placeholder="lobby" className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white" />
-          </div>
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Detector Mode</label>
-            <select value={newDetectorMode} onChange={(e) => setNewDetectorMode(e.target.value as 'cctv' | 'aerial')} className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white">
-              <option value="cctv">Standard (CCTV / Webcam)</option>
-              <option value="aerial">Aerial (drone)</option>
-            </select>
-          </div>
-          <button type="submit" className="bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold px-3 py-2 rounded cursor-pointer">Save & Start</button>
-        </form>
-      )}
-
       {cameras.length === 0 ? (
-        <EmptyState title="No cameras configured" description="Upload a test video file or add a webcam (index 0) / RTSP camera to begin live detection." />
+        <Card>
+          <EmptyState
+            title="No cameras connected"
+            description="Upload a sample video file or add your webcam (source 0) or an RTSP stream to begin live monitoring."
+          />
+        </Card>
       ) : (
-        <div className="grid lg:grid-cols-4 gap-5">
-          {/* Camera List */}
-          <div className="space-y-2 lg:col-span-1">
-            {cameras.map((cam) => (
-              <div
-                key={cam.id}
-                onClick={() => setSelectedId(cam.id)}
-                className={`p-3 rounded-lg border cursor-pointer flex items-center justify-between gap-2 ${
-                  selectedId === cam.id ? 'bg-slate-800 border-cyan-500/70' : 'bg-slate-900 border-slate-800 hover:border-slate-700'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    {cam.status === 'online' ? <Video className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> : <VideoOff className="w-3.5 h-3.5 text-slate-500 shrink-0" />}
-                    <span className="text-sm font-medium text-white truncate">{cam.name}</span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-2">
-                    <span className="uppercase">{cam.source_type}</span>
-                    <span className={`px-1 rounded text-[10px] font-semibold ${cam.detector_mode === 'aerial' ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40' : 'bg-slate-800 text-slate-300'}`}>
-                      {cam.detector_mode === 'aerial' ? 'AERIAL' : 'CCTV'}
-                    </span>
-                    <span>group: {cam.zone_group}</span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <SeverityBadge value={cam.status} />
-                  {user.role === 'admin' && (
-                    <button onClick={(e) => { e.stopPropagation(); handleDelete(cam.id); }} className="text-slate-500 hover:text-red-400 p-1 cursor-pointer" title="Delete camera">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Stream + Overlays */}
-          <div className="lg:col-span-3 space-y-4">
-            <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs text-slate-300">
-                  <span className="font-semibold text-white">{selectedCam?.name}</span>
-                  <SeverityBadge value={liveState?.status || 'offline'} />
-                  {selectedCam && canEdit && (
-                    <select
-                      value={selectedCam.detector_mode}
-                      onChange={(e) => handleSwitchMode(selectedCam, e.target.value as 'cctv' | 'aerial')}
-                      className="bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-[11px] text-cyan-200"
-                      title="Select detector mode for this camera"
-                    >
-                      <option value="cctv">Standard (CCTV / Webcam)</option>
-                      <option value="aerial">Aerial (drone)</option>
-                    </select>
-                  )}
-                  {liveState?.fps !== undefined && <span className="text-slate-400">{liveState.fps.toFixed(1)} FPS</span>}
-                  {liveState?.inference_ms !== undefined && <span className="text-slate-400">{liveState.inference_ms} ms</span>}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {(Object.keys(toggles) as Array<keyof typeof toggles>).map((k) => (
+        <div className="grid xl:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
+          {/* Left: Large video + camera pills + simple toggles */}
+          <div className="space-y-4 min-w-0">
+            {/* Camera switcher strip */}
+            <div className="flex flex-wrap items-center gap-2">
+              {cameras.map((cam) => {
+                const active = cam.id === selectedId;
+                return (
+                  <div
+                    key={cam.id}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-[13px] ui-transition ${
+                      active
+                        ? 'bg-card border-accent text-ink font-medium card-shadow'
+                        : 'bg-subtle/80 border-line text-muted hover:text-ink hover:bg-card'
+                    }`}
+                  >
                     <button
-                      key={k}
-                      onClick={() => setToggles((prev) => ({ ...prev, [k]: !prev[k] }))}
-                      className={`text-[11px] px-2 py-1 rounded border cursor-pointer capitalize ${
-                        toggles[k] ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50' : 'bg-slate-950 text-slate-500 border-slate-700'
-                      }`}
+                      type="button"
+                      onClick={() => setSelectedId(cam.id)}
+                      className="inline-flex items-center gap-2 cursor-pointer"
                     >
-                      {k.replace('_', ' ')}
+                      {cam.status === 'online' ? (
+                        <Video className="w-3.5 h-3.5 text-low" />
+                      ) : (
+                        <VideoOff className="w-3.5 h-3.5 text-muted" />
+                      )}
+                      <span>{cam.name}</span>
+                      <Badge tone={cam.detector_mode === 'aerial' ? 'accent' : 'neutral'}>
+                        {cam.detector_mode === 'aerial' ? 'Aerial' : 'CCTV'}
+                      </Badge>
                     </button>
-                  ))}
+                    {user.role === 'admin' && (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(cam.id)}
+                        aria-label={`Delete ${cam.name}`}
+                        className="text-muted hover:text-critical ui-transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Video Card */}
+            <Card padding="none" className="overflow-hidden">
+              <div className="px-5 py-3 border-b border-line flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
+                  <span className="font-semibold text-ink text-[15px]">{selectedCam?.name}</span>
+                  <SeverityBadge value={liveState?.status || 'offline'} />
+                  {liveState?.fps !== undefined && (
+                    <span className="text-muted">{liveState.fps.toFixed(1)} FPS</span>
+                  )}
+                  {liveState?.inference_ms !== undefined && (
+                    <span className="text-muted">{liveState.inference_ms} ms</span>
+                  )}
                 </div>
+                {selectedCam && canEdit && (
+                  <select
+                    aria-label="Detector mode"
+                    value={selectedCam.detector_mode}
+                    onChange={(e) => handleSwitchMode(selectedCam, e.target.value as 'cctv' | 'aerial')}
+                    className="bg-page border border-line rounded-lg px-2.5 py-1 text-[13px] text-ink focus:outline-none focus:border-accent"
+                  >
+                    <option value="cctv">Standard (CCTV / Webcam)</option>
+                    <option value="aerial">Aerial (drone)</option>
+                  </select>
+                )}
               </div>
 
-              <div className="bg-black aspect-video flex items-center justify-center relative">
+              <div className="bg-[#1F1E1C] aspect-video flex items-center justify-center relative">
                 {selectedCam && liveState?.status === 'online' ? (
                   <img src={streamUrl} alt={selectedCam.name} className="w-full h-full object-contain" />
                 ) : (
-                  <div className="text-center p-6">
-                    <VideoOff className="w-10 h-10 text-slate-600 mx-auto mb-2" />
-                    <p className="text-sm text-slate-300">Camera Offline / Waiting for frames</p>
-                    <p className="text-xs text-slate-500 mt-1">{liveState?.last_error || 'Auto-reconnect active'}</p>
+                  <div className="text-center px-6 py-10">
+                    <VideoOff className="w-9 h-9 text-[#A7A299] mx-auto mb-2" />
+                    <p className="text-[14px] text-[#FAF9F5] font-medium">Camera offline or waiting for frames</p>
+                    <p className="text-[13px] text-[#A7A299] mt-1">
+                      {liveState?.last_error || 'Automatic reconnect is active.'}
+                    </p>
                   </div>
                 )}
               </div>
-            </div>
 
-            {/* Live Track Summary */}
-            <div className="grid md:grid-cols-2 gap-4">
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                  Active Tracks ({liveState?.tracks?.length || 0})
-                </h4>
-                {!liveState?.tracks?.length ? (
-                  <p className="text-xs text-slate-500">No active detections on this camera.</p>
-                ) : (
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                    {liveState.tracks.map((t) => (
-                      <div key={t.track_id} className="flex items-center justify-between text-xs bg-slate-950 px-2.5 py-1.5 rounded border border-slate-800">
-                        <span className="text-slate-100 font-medium">#{t.track_id} {t.class_name} ({(t.confidence * 100).toFixed(0)}%)</span>
-                        <span className="text-slate-400">{t.activity} · {t.speed_hps.toFixed(1)} h/s · face: {t.face_status}</span>
-                      </div>
-                    ))}
-                  </div>
+              {/* Simple Overlay Toggles */}
+              <div className="px-5 py-3.5 bg-subtle/50 border-t border-line flex flex-wrap gap-x-6 gap-y-2.5">
+                {TOGGLE_LABELS.map((item) => (
+                  <Toggle
+                    key={item.key}
+                    label={item.label}
+                    checked={toggles[item.key]}
+                    onChange={(next) => setToggles((prev) => ({ ...prev, [item.key]: next }))}
+                  />
+                ))}
+              </div>
+            </Card>
+
+            {/* Compact active tracks strip */}
+            <Card padding="sm">
+              <div className="flex items-center justify-between mb-2">
+                <h2 className="text-[14px] font-semibold text-ink">
+                  Active detections ({liveState?.tracks?.length || 0})
+                </h2>
+                {liveState?.weapons && liveState.weapons.length > 0 && (
+                  <Badge tone="critical">{liveState.weapons.length} weapon candidate(s)</Badge>
                 )}
               </div>
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                  Weapon Candidates ({liveState?.weapons?.length || 0})
-                </h4>
-                {!liveState?.weapons?.length ? (
-                  <p className="text-xs text-slate-500">No weapon candidates detected.</p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {liveState.weapons.map((w, i) => (
-                      <div key={i} className="text-xs bg-red-950/30 border border-red-800/50 rounded px-2.5 py-1.5 text-red-200 flex justify-between">
-                        <span>{w.class_name} ({w.group_type}/{w.length_class}) [{w.source_model}]</span>
-                        <span className="font-mono">{w.consecutive_hits}/{w.window_size}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+              {!liveState?.tracks?.length ? (
+                <p className="text-[13px] text-muted">No objects currently detected on this camera.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {liveState.tracks.map((t) => (
+                    <div
+                      key={t.track_id}
+                      className="text-[12.5px] bg-subtle border border-line rounded-lg px-2.5 py-1 text-ink"
+                    >
+                      <span className="font-medium">#{t.track_id} {t.class_name}</span>{' '}
+                      <span className="text-muted">· {t.activity} · {(t.confidence * 100).toFixed(0)}%</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
           </div>
+
+          {/* Right: Narrow alert list */}
+          <Card className="xl:sticky xl:top-6">
+            <CardHeader
+              title="Recent alerts"
+              subtitle="Live feed across cameras"
+            />
+            {recentAlerts.length === 0 ? (
+              <p className="text-[13px] text-muted py-4">No alerts triggered yet.</p>
+            ) : (
+              <div className="divide-y divide-line">
+                {recentAlerts.map((a) => (
+                  <div key={a.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-[13.5px] font-medium text-ink leading-snug">{a.title}</span>
+                      <SeverityBadge value={a.severity} />
+                    </div>
+                    <p className="text-[12.5px] text-muted line-clamp-2">{a.message}</p>
+                    <div className="text-[11.5px] text-muted flex items-center justify-between pt-0.5">
+                      <span>Cam {a.camera_id}</span>
+                      <span>{new Date(a.created_at).toLocaleTimeString()}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
         </div>
       )}
+
+      {/* Add Camera Modal */}
+      <Modal
+        open={showAdd}
+        onClose={() => setShowAdd(false)}
+        title="Add camera"
+        subtitle="Connect a local webcam, video file, or RTSP/IP camera"
+      >
+        <form onSubmit={handleAddCamera} className="space-y-4">
+          <div>
+            <label className="block text-[13px] font-medium text-ink mb-1">Camera name</label>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              required
+              placeholder="e.g. Front entrance"
+              className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[13px] font-medium text-ink mb-1">Source type</label>
+              <select
+                value={newType}
+                onChange={(e) => setNewType(e.target.value as 'webcam' | 'rtsp' | 'file')}
+                className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
+              >
+                <option value="webcam">Webcam</option>
+                <option value="rtsp">RTSP / IP camera</option>
+                <option value="file">Local video file</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[13px] font-medium text-ink mb-1">Detector mode</label>
+              <select
+                value={newDetectorMode}
+                onChange={(e) => setNewDetectorMode(e.target.value as 'cctv' | 'aerial')}
+                className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
+              >
+                <option value="cctv">Standard (CCTV / Webcam)</option>
+                <option value="aerial">Aerial (drone)</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[13px] font-medium text-ink mb-1">URI or index</label>
+              <input
+                value={newUri}
+                onChange={(e) => setNewUri(e.target.value)}
+                required
+                placeholder="0 or rtsp://…"
+                className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
+              />
+            </div>
+            <div>
+              <label className="block text-[13px] font-medium text-ink mb-1">Zone group</label>
+              <input
+                value={newZoneGroup}
+                onChange={(e) => setNewZoneGroup(e.target.value)}
+                placeholder="lobby"
+                className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" onClick={() => setShowAdd(false)}>Cancel</Button>
+            <Button type="submit" variant="primary">Save & start camera</Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

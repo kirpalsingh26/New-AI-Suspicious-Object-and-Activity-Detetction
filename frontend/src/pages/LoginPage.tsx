@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
-import { ShieldAlert, Lock } from 'lucide-react';
+import { Lock, Shield } from 'lucide-react';
 import { apiFetch, setAuth, User } from '../api/client';
+import { Button, Card } from '../components/ui';
 
 export function LoginPage({ onLogin }: { onLogin: (user: User) => void }) {
   const [username, setUsername] = useState('admin');
@@ -27,56 +28,64 @@ export function LoginPage({ onLogin }: { onLogin: (user: User) => void }) {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-950 px-4">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-xl p-8 shadow-2xl">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-lg bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center">
-            <ShieldAlert className="w-6 h-6 text-cyan-400" />
+    <div className="min-h-screen flex items-center justify-center bg-page px-4 py-12">
+      <Card padding="lg" className="w-full max-w-md">
+        <div className="flex items-center gap-3 mb-7">
+          <div className="w-10 h-10 rounded-xl bg-accent-soft border border-accent/25 flex items-center justify-center shrink-0">
+            <Shield className="w-5 h-5 text-accent" />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-white">SentinelAI Control Room</h1>
-            <p className="text-xs text-slate-400">Smart Surveillance & Suspicious Activity System</p>
+            <h1 className="font-display text-[22px] font-semibold text-ink leading-tight">SentinelAI</h1>
+            <p className="text-[13px] text-muted">Smart Surveillance & Activity Review</p>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Username</label>
+            <label htmlFor="login-username" className="block text-[13px] font-medium text-ink mb-1.5">
+              Username
+            </label>
             <input
+              id="login-username"
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-500"
+              className="w-full bg-page border border-line rounded-lg px-3.5 py-2 text-[14px] text-ink focus:outline-none focus:border-accent ui-transition"
+              autoComplete="username"
               required
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Password</label>
+            <label htmlFor="login-password" className="block text-[13px] font-medium text-ink mb-1.5">
+              Password
+            </label>
             <input
+              id="login-password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Default dev password in .env"
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-500"
+              placeholder="Enter password from .env"
+              className="w-full bg-page border border-line rounded-lg px-3.5 py-2 text-[14px] text-ink placeholder:text-muted/70 focus:outline-none focus:border-accent ui-transition"
+              autoComplete="current-password"
               required
             />
           </div>
-          {error && <p className="text-xs text-red-400 bg-red-950/40 border border-red-800/50 rounded p-2">{error}</p>}
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full inline-flex items-center justify-center gap-2 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-lg cursor-pointer"
-          >
+          {error && (
+            <p role="alert" className="text-[13px] text-critical bg-critical-soft border border-critical/30 rounded-lg px-3 py-2">
+              {error}
+            </p>
+          )}
+          <Button type="submit" variant="primary" disabled={loading} className="w-full mt-2">
             <Lock className="w-4 h-4" />
-            {loading ? 'Signing in...' : 'Sign In'}
-          </button>
+            {loading ? 'Signing in…' : 'Sign in'}
+          </Button>
         </form>
 
-        <div className="mt-6 pt-4 border-t border-slate-800 text-[11px] text-slate-500 space-y-1">
-          <p>Roles seeded from <code className="text-slate-400">.env</code>: <strong>admin</strong>, <strong>operator</strong>, <strong>viewer</strong>.</p>
-          <p>Default dev credentials are documented in README.md and <code className="text-slate-400">.env.example</code>.</p>
+        <div className="mt-6 pt-4 border-t border-line text-[12.5px] text-muted space-y-1">
+          <p>Roles available: <span className="text-ink font-medium">admin</span>, <span className="text-ink font-medium">operator</span>, <span className="text-ink font-medium">viewer</span>.</p>
+          <p>Development defaults are configured in <code className="text-ink bg-subtle px-1 py-0.5 rounded">.env.example</code>.</p>
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

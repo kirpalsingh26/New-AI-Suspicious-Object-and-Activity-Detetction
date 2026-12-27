@@ -1,9 +1,10 @@
 import { AlertTriangle, Inbox, Loader2 } from 'lucide-react';
+import { Button } from './ui/Button';
 
-export function LoadingState({ label = 'Loading...' }: { label?: string }) {
+export function LoadingState({ label = 'Loading…' }: { label?: string }) {
   return (
-    <div className="flex items-center justify-center gap-2.5 py-16 text-slate-400 text-sm">
-      <Loader2 className="w-5 h-5 animate-spin text-cyan-400" />
+    <div className="flex items-center justify-center gap-2.5 py-16 text-muted text-[14px]">
+      <Loader2 className="w-4 h-4 animate-spin text-accent" />
       <span>{label}</span>
     </div>
   );
@@ -11,18 +12,18 @@ export function LoadingState({ label = 'Loading...' }: { label?: string }) {
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <div className="bg-red-950/30 border border-red-800/60 rounded-lg p-5 flex items-start justify-between gap-4">
+    <div className="bg-critical-soft border border-critical/30 rounded-xl p-5 flex items-start justify-between gap-4">
       <div className="flex items-start gap-3">
-        <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+        <AlertTriangle className="w-5 h-5 text-critical shrink-0 mt-0.5" />
         <div>
-          <p className="text-sm font-medium text-red-200">Unable to load data</p>
-          <p className="text-xs text-red-300/80 mt-0.5">{message}</p>
+          <p className="text-[14px] font-medium text-critical">Unable to load data</p>
+          <p className="text-[13px] text-ink mt-0.5">{message}</p>
         </div>
       </div>
       {onRetry && (
-        <button onClick={onRetry} className="text-xs px-3 py-1.5 rounded bg-red-800/60 hover:bg-red-700 text-red-100 cursor-pointer">
+        <Button variant="secondary" size="sm" onClick={onRetry}>
           Retry
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -30,10 +31,10 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
 
 export function EmptyState({ title, description }: { title: string; description: string }) {
   return (
-    <div className="border border-dashed border-slate-700 rounded-lg py-12 px-6 text-center">
-      <Inbox className="w-8 h-8 text-slate-500 mx-auto mb-2" />
-      <p className="text-sm font-medium text-slate-300">{title}</p>
-      <p className="text-xs text-slate-500 mt-1">{description}</p>
+    <div className="bg-subtle/60 border border-dashed border-line-strong rounded-xl py-12 px-6 text-center">
+      <Inbox className="w-7 h-7 text-muted mx-auto mb-2.5" />
+      <p className="text-[14px] font-medium text-ink">{title}</p>
+      <p className="text-[13px] text-muted mt-1 max-w-md mx-auto">{description}</p>
     </div>
   );
 }

@@ -8,12 +8,16 @@ import {
   LayoutDashboard,
   LogOut,
   Map,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Radio,
   Settings,
-  ShieldAlert,
+  Shield,
   Sparkles,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { apiFetch, clearAuth, getStoredUser, getToken, User } from './api/client';
 import { CriticalAlertBanner, LiveCriticalAlert } from './components/CriticalAlertBanner';
@@ -30,21 +34,49 @@ import { ModelPerformancePage } from './pages/ModelPerformancePage';
 import { RestrictedZonesPage } from './pages/RestrictedZonesPage';
 import { SettingsPage } from './pages/SettingsPage';
 
-const NAV = [
-  { id: 'main', label: 'Main', icon: LayoutDashboard },
-  { id: 'live', label: 'Live Surveillance', icon: Camera },
-  { id: 'activities', label: 'Activity Monitoring', icon: Activity },
-  { id: 'anomalies', label: 'Anomalies', icon: Sparkles },
-  { id: 'zones', label: 'Restricted Zones', icon: Map },
-  { id: 'hardware', label: 'Hardware', icon: Radio },
-  { id: 'incidents', label: 'Incidents', icon: AlertTriangle },
-  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-  { id: 'models', label: 'Model Performance', icon: Cpu },
-  { id: 'settings', label: 'Settings', icon: Settings },
+interface NavItem {
+  id: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+}
+
+const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
+  {
+    title: 'Monitor',
+    items: [
+      { id: 'main', label: 'Overview', icon: LayoutDashboard },
+      { id: 'live', label: 'Live Surveillance', icon: Camera },
+      { id: 'activities', label: 'Activity Monitoring', icon: Activity },
+    ],
+  },
+  {
+    title: 'Incidents',
+    items: [
+      { id: 'incidents', label: 'Incidents', icon: AlertTriangle },
+      { id: 'anomalies', label: 'Anomalies', icon: Sparkles },
+    ],
+  },
+  {
+    title: 'Insights',
+    items: [
+      { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+      { id: 'models', label: 'Model Performance', icon: Cpu },
+    ],
+  },
+  {
+    title: 'Setup',
+    items: [
+      { id: 'zones', label: 'Restricted Zones', icon: Map },
+      { id: 'hardware', label: 'Hardware', icon: Radio },
+      { id: 'settings', label: 'Settings', icon: Settings },
+    ],
+  },
 ];
 
 function DashboardShell({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [tab, setTab] = useState('main');
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [criticalAlert, setCriticalAlert] = useState<LiveCriticalAlert | null>(null);
 
   const handleWS = useCallback((msg: WSMessage) => {
@@ -53,7 +85,7 @@ function DashboardShell({ user, onLogout }: { user: User; onLogout: () => void }
       if (String(d.severity) === 'critical') {
         setCriticalAlert({
           id: Number(d.id),
-          title: String(d.title || 'Critical Alert'),
+          title: String(d.title || 'Critical alert'),
           message: String(d.message || ''),
           severity: 'critical',
           camera_id: Number(d.camera_id || 0),
@@ -70,73 +102,179 @@ function DashboardShell({ user, onLogout }: { user: User; onLogout: () => void }
     try {
       await apiFetch(`/api/incidents/${id}/acknowledge`, { method: 'POST' });
     } catch {
-      // dismiss banner if viewer
+      // viewer may not acknowledge server-side
     } finally {
       setCriticalAlert(null);
     }
   };
 
-  return (
-    <div className="min-h-screen flex bg-slate-950 text-slate-100">
-      <aside className="w-60 shrink-0 bg-slate-900 border-r border-slate-800 hidden md:flex flex-col">
-        <div className="px-4 py-4 border-b border-slate-800 flex items-center gap-2.5">
-          <ShieldAlert className="w-6 h-6 text-cyan-400" />
-          <div>
-            <div className="text-sm font-bold text-white leading-tight">SentinelAI</div>
-            <div className="text-[10px] text-slate-400 uppercase tracking-wider">Control Room</div>
+  const selectTab = (id: string) => {
+    setTab(id);
+    setMobileMenuOpen(false);
+  };
+
+  const renderSidebarContent = (isCompact: boolean) => (
+    <>
+      <div className={`px-4 py-4 border-b border-line flex items-center ${isCompact ? 'justify-center' : 'justify-between'}`}>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-accent-soft border border-accent/25 flex items-center justify-center shrink-0">
+            <Shield className="w-4 h-4 text-accent" />
           </div>
+          {!isCompact && (
+            <div className="min-w-0">
+              <div className="font-display text-[17px] font-semibold text-ink leading-tight truncate">SentinelAI</div>
+              <div className="text-[11px] text-muted leading-tight">Surveillance</div>
+            </div>
+          )}
         </div>
-        <nav className="flex-1 p-2 space-y-0.5 overflow-y-auto">
-          {NAV.map((item) => (
-            <button
-              key={item.id}
-              onClick={() => setTab(item.id)}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition ${
-                tab === item.id
-                  ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/40'
-                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent'
-              }`}
-            >
-              <item.icon className="w-4 h-4 shrink-0" />
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </nav>
-        <div className="p-3 border-t border-slate-800 space-y-2">
-          <div className="flex items-center justify-between text-[11px] px-1">
-            <span className="text-slate-400 truncate">{user.username} ({user.role})</span>
-            {wsConnected ? (
-              <span className="inline-flex items-center gap-1 text-emerald-400"><Wifi className="w-3 h-3" /> Live</span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-amber-400"><WifiOff className="w-3 h-3" /> Reconn.</span>
-            )}
-          </div>
+        {!isCompact && (
           <button
-            onClick={onLogout}
-            className="w-full flex items-center justify-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 py-1.5 rounded-lg cursor-pointer"
+            type="button"
+            onClick={() => setCollapsed(true)}
+            aria-label="Collapse sidebar"
+            className="hidden md:inline-flex p-1.5 rounded-lg text-muted hover:text-ink hover:bg-card/70 ui-transition cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" /> Sign Out
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      {isCompact && (
+        <div className="px-2 pt-3 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            aria-label="Expand sidebar"
+            className="p-2 rounded-lg text-muted hover:text-ink hover:bg-card/70 ui-transition cursor-pointer"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
           </button>
         </div>
+      )}
+
+      <nav className="flex-1 px-2.5 py-4 space-y-5 overflow-y-auto" aria-label="Main navigation">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.title}>
+            {!isCompact && (
+              <div className="px-2.5 mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted">
+                {group.title}
+              </div>
+            )}
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectTab(item.id)}
+                    title={isCompact ? item.label : undefined}
+                    aria-current={active ? 'page' : undefined}
+                    className={`w-full flex items-center ${isCompact ? 'justify-center px-2' : 'gap-2.5 px-2.5'} py-2 rounded-lg text-[14px] ui-transition cursor-pointer border ${
+                      active
+                        ? 'bg-card text-accent font-medium border-line card-shadow'
+                        : 'text-ink/80 hover:text-ink hover:bg-card/60 border-transparent'
+                    }`}
+                  >
+                    <item.icon className={`w-4 h-4 shrink-0 ${active ? 'text-accent' : 'text-muted'}`} />
+                    {!isCompact && <span className="truncate">{item.label}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      <div className="p-3 border-t border-line space-y-2.5">
+        {!isCompact ? (
+          <div className="flex items-center justify-between text-[12px] px-1.5">
+            <span className="text-ink font-medium truncate">
+              {user.username} <span className="text-muted font-normal">· {user.role}</span>
+            </span>
+            {wsConnected ? (
+              <span className="inline-flex items-center gap-1 text-low font-medium shrink-0">
+                <Wifi className="w-3.5 h-3.5" /> Live
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-high font-medium shrink-0">
+                <WifiOff className="w-3.5 h-3.5" /> Offline
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="flex justify-center" title={wsConnected ? 'Live stream connected' : 'Reconnecting'}>
+            {wsConnected ? (
+              <Wifi className="w-4 h-4 text-low" />
+            ) : (
+              <WifiOff className="w-4 h-4 text-high" />
+            )}
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={onLogout}
+          title={isCompact ? 'Sign out' : undefined}
+          className={`w-full flex items-center justify-center ${isCompact ? 'px-2' : 'gap-2 px-3'} py-1.5 rounded-lg text-[13px] font-medium text-ink bg-card border border-line hover:bg-subtle ui-transition cursor-pointer`}
+        >
+          <LogOut className="w-3.5 h-3.5 text-muted" />
+          {!isCompact && <span>Sign out</span>}
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-page text-ink">
+      {/* Desktop collapsible sidebar */}
+      <aside
+        className={`hidden md:flex flex-col shrink-0 bg-sidebar border-r border-line ui-transition ${
+          collapsed ? 'w-[68px]' : 'w-[244px]'
+        }`}
+      >
+        {renderSidebarContent(collapsed)}
       </aside>
 
+      {/* Mobile drawer overlay */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex bg-ink/25" onClick={() => setMobileMenuOpen(false)}>
+          <aside className="w-[260px] max-w-[85vw] h-full bg-sidebar border-r border-line flex flex-col panel-shadow" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-end px-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Close navigation"
+                className="p-1.5 rounded-lg text-muted hover:text-ink"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {renderSidebarContent(false)}
+          </aside>
+        </div>
+      )}
+
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Mobile nav */}
-        <header className="md:hidden bg-slate-900 border-b border-slate-800 p-2 flex items-center gap-2 overflow-x-auto">
-          {NAV.map((item) => (
-            <button
-              key={item.id}
-              onClick={() => setTab(item.id)}
-              className={`shrink-0 px-2.5 py-1.5 rounded text-xs ${tab === item.id ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'}`}
-            >
-              {item.label}
-            </button>
-          ))}
+        {/* Mobile header */}
+        <header className="md:hidden bg-sidebar border-b border-line px-4 py-3 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Open navigation"
+            className="p-1.5 rounded-lg text-ink hover:bg-card/70"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <div className="flex items-center gap-2">
+            <Shield className="w-4 h-4 text-accent" />
+            <span className="font-display text-[17px] font-semibold text-ink">SentinelAI</span>
+          </div>
+          <div className="w-8" />
         </header>
 
         <CriticalAlertBanner alert={criticalAlert} onAcknowledge={acknowledgeCritical} />
 
-        <main className="flex-1 p-5 lg:p-6 overflow-y-auto">
+        <main className="flex-1 px-5 py-6 md:px-8 md:py-8 lg:px-10 max-w-[1440px] w-full mx-auto">
           {tab === 'main' && <MainPage onNavigate={setTab} />}
           {tab === 'live' && <LiveSurveillancePage user={user} />}
           {tab === 'activities' && <ActivityMonitoringPage />}

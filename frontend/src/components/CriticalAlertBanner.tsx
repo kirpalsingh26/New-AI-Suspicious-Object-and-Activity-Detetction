@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
-import { AlertOctagon, CheckCircle2, Volume2 } from 'lucide-react';
+import { AlertOctagon, CheckCircle2 } from 'lucide-react';
+import { Button } from './ui/Button';
 
 export interface LiveCriticalAlert {
   id: number;
@@ -15,12 +16,12 @@ function playBeep() {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.value = 880;
-    gain.gain.value = 0.08;
+    osc.frequency.value = 780;
+    gain.gain.value = 0.06;
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.18);
+    osc.stop(ctx.currentTime + 0.16);
   } catch {
     // autoplay may be blocked until user interaction
   }
@@ -36,31 +37,30 @@ export function CriticalAlertBanner({
   useEffect(() => {
     if (!alert) return;
     playBeep();
-    const timer = window.setInterval(playBeep, 4500);
+    const timer = window.setInterval(playBeep, 5000);
     return () => window.clearInterval(timer);
   }, [alert]);
 
   if (!alert) return null;
 
   return (
-    <div className="bg-red-950/95 border-b-2 border-red-500 px-4 py-3 flex items-center justify-between gap-4 shadow-lg animate-pulse">
-      <div className="flex items-center gap-3 min-w-0">
-        <AlertOctagon className="w-6 h-6 text-red-400 shrink-0" />
+    <div
+      role="alert"
+      className="bg-critical-soft border-b-2 border-critical px-6 py-3 flex flex-wrap items-center justify-between gap-4"
+    >
+      <div className="flex items-start gap-3 min-w-0">
+        <AlertOctagon className="w-5 h-5 text-critical shrink-0 mt-0.5" />
         <div className="min-w-0">
-          <div className="flex items-center gap-2 font-bold text-red-200 text-sm">
-            <span>CRITICAL ALERT #{alert.id}: {alert.title}</span>
-            <Volume2 className="w-4 h-4 text-red-300" />
-          </div>
-          <p className="text-xs text-red-100/90 truncate">{alert.message}</p>
+          <p className="text-[14px] font-semibold text-critical">
+            Critical alert #{alert.id}: {alert.title}
+          </p>
+          <p className="text-[13px] text-ink truncate">{alert.message}</p>
         </div>
       </div>
-      <button
-        onClick={() => onAcknowledge(alert.id)}
-        className="shrink-0 inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold px-3 py-1.5 rounded-md cursor-pointer"
-      >
+      <Button variant="danger" size="sm" onClick={() => onAcknowledge(alert.id)}>
         <CheckCircle2 className="w-4 h-4" />
         Acknowledge
-      </button>
+      </Button>
     </div>
   );
 }
