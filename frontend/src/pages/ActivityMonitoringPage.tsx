@@ -2,6 +2,17 @@ import { useEffect, useState } from 'react';
 import { apiFetch } from '../api/client';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
+import {
+  Badge,
+  Card,
+  CardHeader,
+  Table,
+  TableBody,
+  TableHead,
+  TableRow,
+  TableTd,
+  TableTh,
+} from '../components/ui';
 
 interface ActivityTrack {
   track_id: number;
@@ -50,70 +61,91 @@ export function ActivityMonitoringPage() {
     return () => window.clearInterval(id);
   }, []);
 
-  if (loading) return <LoadingState label="Loading live activities..." />;
+  if (loading) return <LoadingState label="Loading live activities…" />;
   if (error) return <ErrorState message={error} onRetry={load} />;
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-white">Activity Monitoring</h2>
-        <p className="text-xs text-slate-400">Pose, hands, nearby objects, and privacy-safe face visibility (no identity or emotion inference)</p>
-      </div>
+    <div className="space-y-6">
+      <header>
+        <h1 className="font-display text-[30px] font-semibold text-ink leading-tight">Activity Monitoring</h1>
+        <p className="text-[14.5px] text-muted mt-1">
+          Live tracked pose, hands, nearby objects, and privacy-safe face visibility (no identity or emotion inference).
+        </p>
+      </header>
 
       {data.length === 0 ? (
-        <EmptyState title="No active camera pipelines" description="Start a camera or upload a video in Live Surveillance to monitor activities." />
+        <Card>
+          <EmptyState
+            title="No active camera pipelines"
+            description="Start a camera or upload a video in Live Surveillance to monitor tracked activities."
+          />
+        </Card>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-5">
           {data.map((cam) => (
-            <div key={cam.camera_id} className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-semibold text-white">{cam.camera_name}</h3>
-                  <SeverityBadge value={cam.status} />
-                </div>
-                <div className="text-xs text-slate-400">
-                  Crowd: <strong className="text-white">{cam.crowd_count}</strong> · Mean speed: <strong className="text-white">{cam.mean_speed.toFixed(2)} h/s</strong>
-                </div>
-              </div>
+            <Card key={cam.camera_id}>
+              <CardHeader
+                title={cam.camera_name}
+                subtitle={`Crowd count: ${cam.crowd_count} · Mean speed: ${cam.mean_speed.toFixed(2)} heights/s`}
+                action={<SeverityBadge value={cam.status} />}
+              />
               {cam.tracks.length === 0 ? (
-                <p className="text-xs text-slate-500">No tracked objects currently visible.</p>
+                <p className="text-[13.5px] text-muted py-2">No tracked objects currently visible on this camera.</p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="text-left text-slate-400 border-b border-slate-800">
-                        <th className="py-2 pr-3">ID</th>
-                        <th className="py-2 pr-3">Class</th>
-                        <th className="py-2 pr-3">Activity</th>
-                        <th className="py-2 pr-3">Speed (h/s)</th>
-                        <th className="py-2 pr-3">Torso Angle</th>
-                        <th className="py-2 pr-3">Hands / Nearby</th>
-                        <th className="py-2">Face (No ID/Emotion)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/70">
-                      {cam.tracks.map((t) => (
-                        <tr key={t.track_id}>
-                          <td className="py-2 pr-3 font-mono text-cyan-300">#{t.track_id}</td>
-                          <td className="py-2 pr-3 text-slate-200">{t.class_name}</td>
-                          <td className="py-2 pr-3 font-medium text-white capitalize">{t.activity}</td>
-                          <td className="py-2 pr-3 text-slate-300">{t.speed_hps.toFixed(2)}</td>
-                          <td className="py-2 pr-3 text-slate-300">{t.torso_angle_deg !== null ? `${t.torso_angle_deg}°` : '—'}</td>
-                          <td className="py-2 pr-3 text-slate-300">
-                            {t.hands_count > 0 ? `${t.hands_count}${t.hands_raised ? ' (raised)' : ''}` : 'not visible'}
-                            {t.nearby_objects.length > 0 && ` · near: ${t.nearby_objects.join(', ')}`}
-                          </td>
-                          <td className="py-2 text-slate-300">
-                            {t.face_status}
-                            {t.face_status === 'visible' ? ` (${t.head_direction})` : ''}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <Table>
+                  <TableHead>
+                    <tr>
+                      <TableTh>Track ID</TableTh>
+                      <TableTh>Class</TableTh>
+                      <TableTh>Activity</TableTh>
+                      <TableTh>Speed (h/s)</TableTh>
+                      <TableTh>Torso angle</TableTh>
+                      <TableTh>Hands & nearby objects</TableTh>
+                      <TableTh>Face visibility</TableTh>
+                    </tr>
+                  </TableHead>
+                  <TableBody>
+                    {cam.tracks.map((t) => (
+                      <TableRow key={t.track_id}>
+                        <TableTd className="font-mono text-[13px] text-accent">#{t.track_id}</TableTd>
+                        <TableTd className="capitalize">{t.class_name}</TableTd>
+                        <TableTd>
+                          <Badge tone={t.activity === 'falling' ? 'high' : t.activity === 'running' ? 'medium' : 'neutral'}>
+                            {t.activity}
+                          </Badge>
+                        </TableTd>
+                        <TableTd className="text-muted font-mono text-[13px]">{t.speed_hps.toFixed(2)}</TableTd>
+                        <TableTd className="text-muted font-mono text-[13px]">
+                          {t.torso_angle_deg !== null ? `${t.torso_angle_deg}°` : '—'}
+                        </TableTd>
+                        <TableTd className="text-[13.5px] text-ink">
+                          {t.hands_count > 0 ? (
+                            <span>
+                              {t.hands_count} hand(s)
+                              {t.hands_raised && <span className="text-high font-medium"> · raised</span>}
+                            </span>
+                          ) : (
+                            <span className="text-muted">Not visible</span>
+                          )}
+                          {t.nearby_objects.length > 0 && (
+                            <span className="text-muted"> · near {t.nearby_objects.join(', ')}</span>
+                          )}
+                        </TableTd>
+                        <TableTd className="text-[13.5px]">
+                          {t.face_status === 'visible' ? (
+                            <span className="text-low font-medium">Visible ({t.head_direction})</span>
+                          ) : t.face_status === 'covered' ? (
+                            <span className="text-medium font-medium">Covered</span>
+                          ) : (
+                            <span className="text-muted">Not visible</span>
+                          )}
+                        </TableTd>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
               )}
-            </div>
+            </Card>
           ))}
         </div>
       )}

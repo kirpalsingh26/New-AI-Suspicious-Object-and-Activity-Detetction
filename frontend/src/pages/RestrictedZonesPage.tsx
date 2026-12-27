@@ -2,6 +2,7 @@ import { MouseEvent, useEffect, useState } from 'react';
 import { Trash2, Undo2 } from 'lucide-react';
 import { apiFetch, authMediaUrl, Camera, User, Zone } from '../api/client';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
+import { Badge, Button, Card, CardHeader } from '../components/ui';
 
 export function RestrictedZonesPage({ user }: { user: User }) {
   const [cameras, setCameras] = useState<Camera[]>([]);
@@ -10,7 +11,7 @@ export function RestrictedZonesPage({ user }: { user: User }) {
   const [points, setPoints] = useState<number[][]>([]);
   const [name, setName] = useState('');
   const [zoneType, setZoneType] = useState<'restricted' | 'monitored' | 'entry'>('restricted');
-  const [color, setColor] = useState('#ef4444');
+  const [color, setColor] = useState('#B3261E');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const canEdit = user.role === 'admin' || user.role === 'operator';
@@ -82,7 +83,13 @@ export function RestrictedZonesPage({ user }: { user: User }) {
     try {
       await apiFetch(`/api/zones/${zoneId}/schedules`, {
         method: 'POST',
-        body: JSON.stringify({ name: 'Night Watch (20:00–07:00)', days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '20:00', end_time: '07:00', enabled: true }),
+        body: JSON.stringify({
+          name: 'Night Watch (20:00–07:00)',
+          days_of_week: [0, 1, 2, 3, 4, 5, 6],
+          start_time: '20:00',
+          end_time: '07:00',
+          enabled: true,
+        }),
       });
       await load(selectedCam);
     } catch (err) {
@@ -90,18 +97,21 @@ export function RestrictedZonesPage({ user }: { user: User }) {
     }
   };
 
-  if (loading) return <LoadingState label="Loading restricted zones..." />;
+  if (loading) return <LoadingState label="Loading restricted zones…" />;
   if (error) return <ErrorState message={error} onRetry={() => load()} />;
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white">Restricted Zones & Schedules</h2>
-          <p className="text-xs text-slate-400">Click directly on the camera canvas to plot polygon vertices (minimum 3 points)</p>
+          <h1 className="font-display text-[30px] font-semibold text-ink leading-tight">Restricted Zones</h1>
+          <p className="text-[14.5px] text-muted mt-1">
+            Click directly on the camera canvas to plot polygon vertices (minimum 3 points) and attach schedules.
+          </p>
         </div>
         {cameras.length > 0 && (
           <select
+            aria-label="Select camera"
             value={selectedCam ?? ''}
             onChange={(e) => {
               const cid = Number(e.target.value);
@@ -109,30 +119,42 @@ export function RestrictedZonesPage({ user }: { user: User }) {
               setPoints([]);
               load(cid);
             }}
-            className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+            className="bg-card border border-line rounded-lg px-3 py-2 text-[13.5px] text-ink focus:outline-none focus:border-accent"
           >
             {cameras.map((c) => (
               <option key={c.id} value={c.id}>{c.name} ({c.status})</option>
             ))}
           </select>
         )}
-      </div>
+      </header>
 
       {cameras.length === 0 ? (
-        <EmptyState title="No cameras available" description="Add a camera on Live Surveillance first before drawing restricted zones." />
+        <Card>
+          <EmptyState
+            title="No cameras available"
+            description="Add a camera on Live Surveillance first before drawing restricted zones."
+          />
+        </Card>
       ) : (
-        <div className="grid lg:grid-cols-3 gap-5">
-          <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-            <div className="relative aspect-video bg-slate-950">
+        <div className="grid lg:grid-cols-3 gap-6 items-start">
+          <Card padding="none" className="lg:col-span-2 overflow-hidden">
+            <div className="relative aspect-video bg-[#1F1E1C]">
               {selectedCam !== null && (
                 <img
                   src={authMediaUrl(`/api/cameras/${selectedCam}/snapshot?zones=false`)}
                   alt="Zone canvas"
-                  className="w-full h-full object-contain opacity-85"
-                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = '0.15'; }}
+                  className="w-full h-full object-contain opacity-90"
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).style.opacity = '0.15';
+                  }}
                 />
               )}
-              <svg viewBox="0 0 100 100" preserveAspectRatio="none" onClick={handleSvgClick} className="absolute inset-0 w-full h-full cursor-crosshair">
+              <svg
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                onClick={handleSvgClick}
+                className="absolute inset-0 w-full h-full cursor-crosshair"
+              >
                 {zones.map((z) => (
                   <polygon
                     key={z.id}
@@ -147,80 +169,109 @@ export function RestrictedZonesPage({ user }: { user: User }) {
                   <polyline
                     points={points.map((p) => `${p[0] * 100},${p[1] * 100}`).join(' ')}
                     fill="none"
-                    stroke="#22d3ee"
+                    stroke="#FAF9F5"
                     strokeWidth="0.7"
                   />
                 )}
                 {points.map((p, i) => (
-                  <circle key={i} cx={p[0] * 100} cy={p[1] * 100} r="1.2" fill="#22d3ee" />
+                  <circle key={i} cx={p[0] * 100} cy={p[1] * 100} r="1.2" fill="#A94F30" stroke="#FAF9F5" strokeWidth="0.3" />
                 ))}
               </svg>
             </div>
             {canEdit && (
-              <div className="p-4 border-t border-slate-800 flex flex-wrap items-center gap-2">
+              <div className="p-4 bg-subtle/50 border-t border-line flex flex-wrap items-center gap-2.5">
                 <input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Zone name (e.g. Server Rack)"
-                  className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white flex-1 min-w-[160px]"
+                  placeholder="Zone name (e.g. Server rack)"
+                  className="bg-card border border-line rounded-lg px-3 py-1.5 text-[13.5px] text-ink flex-1 min-w-[160px] focus:outline-none focus:border-accent"
                 />
-                <select value={zoneType} onChange={(e) => setZoneType(e.target.value as 'restricted' | 'monitored' | 'entry')} className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white">
+                <select
+                  aria-label="Zone type"
+                  value={zoneType}
+                  onChange={(e) => setZoneType(e.target.value as 'restricted' | 'monitored' | 'entry')}
+                  className="bg-card border border-line rounded-lg px-2.5 py-1.5 text-[13.5px] text-ink focus:outline-none focus:border-accent"
+                >
                   <option value="restricted">Restricted</option>
                   <option value="monitored">Monitored</option>
                   <option value="entry">Entry</option>
                 </select>
-                <input type="color" value={color} onChange={(e) => setColor(e.target.value)} className="w-9 h-8 rounded bg-transparent cursor-pointer" />
-                <button onClick={() => setPoints((p) => p.slice(0, -1))} className="inline-flex items-center gap-1 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 rounded cursor-pointer">
-                  <Undo2 className="w-3.5 h-3.5" /> Undo
-                </button>
-                <button
+                <input
+                  type="color"
+                  aria-label="Zone color"
+                  value={color}
+                  onChange={(e) => setColor(e.target.value)}
+                  className="w-9 h-8 rounded-md border border-line bg-card p-0.5 cursor-pointer"
+                />
+                <Button variant="secondary" size="sm" onClick={() => setPoints((p) => p.slice(0, -1))}>
+                  <Undo2 className="w-3.5 h-3.5" />
+                  Undo
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
                   onClick={handleSaveZone}
                   disabled={points.length < 3 || !name.trim()}
-                  className="bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-semibold px-3 py-1.5 rounded cursor-pointer"
                 >
-                  Save Zone ({points.length} pts)
-                </button>
+                  Save zone ({points.length} pts)
+                </Button>
               </div>
             )}
-          </div>
+          </Card>
 
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-            <h3 className="text-sm font-semibold text-white">Configured Zones ({zones.length})</h3>
+          <Card>
+            <CardHeader title={`Configured zones (${zones.length})`} />
             {zones.length === 0 ? (
-              <p className="text-xs text-slate-500">No zones drawn yet for this camera.</p>
+              <p className="text-[13.5px] text-muted">No zones drawn yet for this camera.</p>
             ) : (
-              zones.map((z) => (
-                <div key={z.id} className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: z.color }} />
-                      <span className="text-sm font-medium text-white truncate">{z.name}</span>
+              <div className="space-y-3">
+                {zones.map((z) => (
+                  <div key={z.id} className="bg-subtle/70 border border-line rounded-xl p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-3 h-3 rounded-full shrink-0 border border-ink/10" style={{ backgroundColor: z.color }} />
+                        <span className="text-[14px] font-medium text-ink truncate">{z.name}</span>
+                      </div>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(z.id)}
+                          aria-label={`Delete ${z.name}`}
+                          className="text-muted hover:text-critical ui-transition cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
-                    {canEdit && (
-                      <button onClick={() => handleDelete(z.id)} className="text-slate-500 hover:text-red-400 cursor-pointer">
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2 text-[12px] text-muted">
+                      <Badge tone={z.zone_type === 'restricted' ? 'critical' : 'neutral'}>{z.zone_type}</Badge>
+                      <span>{z.polygon_json.length} vertices</span>
+                    </div>
+                    <div className="space-y-1 pt-0.5">
+                      {z.schedules.length === 0 ? (
+                        <div className="text-[12.5px] text-muted">Active 24/7 (no schedule limit)</div>
+                      ) : (
+                        z.schedules.map((s) => (
+                          <div key={s.id} className="text-[12.5px] text-accent font-medium">
+                            {s.name}: {s.start_time}–{s.end_time}
+                          </div>
+                        ))
+                      )}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => handleAddNightSchedule(z.id)}
+                          className="text-[12.5px] text-accent hover:underline font-medium cursor-pointer"
+                        >
+                          + Add night schedule (20:00–07:00)
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-400 uppercase">{z.zone_type} · {z.polygon_json.length} vertices</div>
-                  <div className="space-y-1">
-                    {z.schedules.length === 0 ? (
-                      <div className="text-[11px] text-slate-500">Active 24/7 (no schedule restriction)</div>
-                    ) : (
-                      z.schedules.map((s) => (
-                        <div key={s.id} className="text-[11px] text-cyan-300">{s.name}: {s.start_time}–{s.end_time}</div>
-                      ))
-                    )}
-                    {canEdit && (
-                      <button onClick={() => handleAddNightSchedule(z.id)} className="text-[11px] text-cyan-400 hover:underline cursor-pointer">
-                        + Add night schedule (20:00–07:00)
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))
+                ))}
+              </div>
             )}
-          </div>
+          </Card>
         </div>
       )}
     </div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { apiFetch, ModelStatus } from '../api/client';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { ErrorState, LoadingState } from '../components/StatusBox';
+import { Card } from '../components/ui';
 
 export function ModelPerformancePage() {
   const [models, setModels] = useState<ModelStatus[]>([]);
@@ -24,38 +25,46 @@ export function ModelPerformancePage() {
     load();
   }, []);
 
-  if (loading) return <LoadingState label="Inspecting active models..." />;
+  if (loading) return <LoadingState label="Inspecting active models…" />;
   if (error) return <ErrorState message={error} onRetry={load} />;
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-white">Model Performance & Availability</h2>
-        <p className="text-xs text-slate-400">Honest runtime status behind common interfaces — missing custom weights are clearly marked proxy/unavailable, never faked.</p>
-      </div>
+    <div className="space-y-6">
+      <header>
+        <h1 className="font-display text-[30px] font-semibold text-ink leading-tight">Model Performance</h1>
+        <p className="text-[14.5px] text-muted mt-1">
+          Honest runtime status behind common interfaces — missing custom weights are clearly marked proxy or unavailable.
+        </p>
+      </header>
 
-      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-5">
         {models.map((m) => (
-          <div key={m.model_key} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5 flex flex-col">
+          <Card key={m.model_key} className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-white uppercase tracking-wide">{m.model_key}</h3>
+              <h2 className="text-[15px] font-semibold text-ink capitalize">
+                {m.model_key.replace(/_/g, ' ')}
+              </h2>
               <SeverityBadge value={m.status} />
             </div>
-            <div className="text-xs text-slate-400">
-              Provider: <span className="text-slate-200">{m.provider}</span> · Version: <span className="text-slate-200">{m.version}</span>
+            <div className="text-[13px] text-muted">
+              Provider: <span className="text-ink font-medium">{m.provider}</span> · Version:{' '}
+              <span className="text-ink font-medium">{m.version}</span>
             </div>
-            <p className="text-xs text-slate-300 leading-relaxed flex-1">{m.details}</p>
+            <p className="text-[13.5px] text-ink/90 leading-relaxed flex-1">{m.details}</p>
             {m.file_path && (
-              <div className="text-[10px] font-mono text-slate-500 truncate" title={m.file_path}>
+              <div
+                className="text-[11.5px] font-mono text-muted truncate bg-subtle px-2.5 py-1.5 rounded-lg border border-line"
+                title={m.file_path}
+              >
                 {m.file_path}
               </div>
             )}
             {m.metrics_json && Object.keys(m.metrics_json).length > 0 && (
-              <pre className="text-[10px] bg-slate-950 border border-slate-800 rounded p-2 text-cyan-200 overflow-x-auto">
+              <pre className="text-[11.5px] bg-subtle border border-line rounded-lg p-3 text-ink overflow-x-auto">
                 {JSON.stringify(m.metrics_json, null, 2)}
               </pre>
             )}
-          </div>
+          </Card>
         ))}
       </div>
     </div>

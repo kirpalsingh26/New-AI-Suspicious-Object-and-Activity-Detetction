@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { apiFetch, ModelStatus } from '../api/client';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
+import { Badge, Card, CardHeader, Table, TableBody, TableHead, TableRow, TableTd, TableTh } from '../components/ui';
 
 interface AnomalyItem {
   id: number;
@@ -37,57 +38,75 @@ export function AnomaliesPage() {
     load();
   }, []);
 
-  if (loading) return <LoadingState label="Loading anomaly detector status..." />;
+  if (loading) return <LoadingState label="Loading anomaly detector status…" />;
   if (error) return <ErrorState message={error} onRetry={load} />;
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-white">Anomalies (LSTM Autoencoder)</h2>
-        <p className="text-xs text-slate-400">Sequence reconstruction scoring with adaptive threshold updated by operator feedback</p>
-      </div>
+    <div className="space-y-6">
+      <header>
+        <h1 className="font-display text-[30px] font-semibold text-ink leading-tight">Anomalies</h1>
+        <p className="text-[14.5px] text-muted mt-1">
+          LSTM autoencoder sequence scoring with an adaptive threshold calibrated from operator feedback.
+        </p>
+      </header>
 
       {model && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold text-white">LSTM Autoencoder Status</span>
-              <SeverityBadge value={model.status} />
+        <Card>
+          <div className="flex flex-wrap items-start justify-between gap-6">
+            <div className="space-y-2 max-w-2xl">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-[16px] font-semibold text-ink">LSTM Autoencoder</h2>
+                <SeverityBadge value={model.status} />
+              </div>
+              <p className="text-[14px] text-muted leading-relaxed">{model.details}</p>
             </div>
-            <p className="text-xs text-slate-400 max-w-2xl">{model.details}</p>
-          </div>
-          <div className="text-right">
-            <div className="text-[11px] uppercase text-slate-400">Adaptive Threshold</div>
-            <div className="text-2xl font-bold text-cyan-400">
-              {String(model.metrics_json?.threshold ?? '—')}
+            <div className="bg-subtle border border-line rounded-xl px-5 py-3 text-right shrink-0">
+              <div className="text-[12px] font-medium uppercase tracking-wider text-muted">Adaptive threshold</div>
+              <div className="text-[28px] font-semibold text-accent leading-tight mt-0.5">
+                {String(model.metrics_json?.threshold ?? '—')}
+              </div>
             </div>
           </div>
-        </div>
+        </Card>
       )}
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-        <h3 className="text-sm font-semibold text-white mb-3">Recent Anomaly Events (30 days)</h3>
+      <Card>
+        <CardHeader
+          title="Recent anomaly events (30 days)"
+          subtitle="Review anomaly alerts on the Incidents page to raise or lower the threshold automatically"
+        />
         {anomalies.length === 0 ? (
           <EmptyState
             title="No anomaly events recorded"
-            description="Train ml/train/train_anomaly_lstm.py on normal camera sequences to activate live LSTM scoring. Reviewing anomaly alerts on Incidents adapts the threshold automatically."
+            description="Train ml/train/train_anomaly_lstm.py on normal camera sequences to activate live LSTM scoring."
           />
         ) : (
-          <div className="space-y-2">
-            {anomalies.map((a) => (
-              <div key={a.id} className="bg-slate-950 border border-slate-800 rounded-lg p-3 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm text-slate-100">{a.summary_text}</p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">Cam {a.camera_id} · {new Date(a.created_at).toLocaleString()}</p>
-                </div>
-                <span className="text-xs font-mono text-amber-300 bg-amber-950/50 border border-amber-700/50 px-2 py-1 rounded">
-                  score {a.confidence.toFixed(2)}
-                </span>
-              </div>
-            ))}
-          </div>
+          <Table>
+            <TableHead>
+              <tr>
+                <TableTh>Summary</TableTh>
+                <TableTh>Score</TableTh>
+                <TableTh>Camera</TableTh>
+                <TableTh>Time</TableTh>
+              </tr>
+            </TableHead>
+            <TableBody>
+              {anomalies.map((a) => (
+                <TableRow key={a.id}>
+                  <TableTd className="max-w-lg">{a.summary_text}</TableTd>
+                  <TableTd>
+                    <Badge tone="medium">{a.confidence.toFixed(2)}</Badge>
+                  </TableTd>
+                  <TableTd className="text-muted">Cam {a.camera_id}</TableTd>
+                  <TableTd className="text-[13px] text-muted whitespace-nowrap">
+                    {new Date(a.created_at).toLocaleString()}
+                  </TableTd>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
-      </div>
+      </Card>
     </div>
   );
 }
