@@ -1,0 +1,39 @@
+# Environments & secrets
+.venv/
+.env
+*.local
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Runtime data & large assets
+data/evidence/*
+!data/evidence/.gitkeep
+data/uploads/*
+!data/uploads/.gitkeep
+data/samples/*
+!data/samples/.gitkeep
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+
+# Models / weights (downloaded or trained)
+ml/models/*.pt
+ml/models/*.onnx
+ml/models/*.task
+ml/models/*.joblib
+!ml/models/.gitkeep
+*.pt
+
+# User dataset folder (keep untouched, ignore huge files if added)
+Dataset/
+
+# macOS
+.DS_Store

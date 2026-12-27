@@ -1,0 +1,152 @@
+system:
+  app_name: "SentinelAI Smart Surveillance"
+  device: "auto" # auto | mps | cuda | cpu
+  target_fps: 15
+  frame_skip: 1 # process every Nth frame on CPU/slow hardware
+  jpeg_quality: 75
+  queue_size: 4
+  privacy_blur_faces: false
+  evidence_pre_seconds: 5
+  evidence_post_seconds: 10
+  evidence_retention_days: 30
+  evidence_dir: "data/evidence"
+  uploads_dir: "data/uploads"
+  alert_cooldown_seconds: 20
+  cross_camera_window_seconds: 15
+
+models:
+  detector:
+    provider: "ultralytics"
+    path: "ml/models/yolo11n.pt"
+    fallback_name: "yolo11n.pt"
+    confidence: 0.35
+    iou: 0.45
+    imgsz: 640
+    classes: null # null = all COCO classes
+  tracker:
+    provider: "bytetrack"
+    track_thresh: 0.35
+    track_buffer: 30
+    match_thresh: 0.8
+  pose:
+    provider: "ultralytics_pose"
+    path: "ml/models/yolo11n-pose.pt"
+    fallback_name: "yolo11n-pose.pt"
+    confidence: 0.35
+    enabled: true
+  hands:
+    provider: "mediapipe_hands"
+    path: "ml/models/hand_landmarker.task"
+    min_person_height_px: 120
+    enabled: true
+  face:
+    provider: "mediapipe_face"
+    path: "ml/models/face_landmarker.task"
+    min_person_height_px: 120
+    min_face_size_px: 48
+    enabled: true
+  weapons:
+    provider: "yolo_weapon_custom"
+    path: "ml/models/weapon_detector.pt"
+    coco_proxy_enabled: true # uses COCO knife/scissors/baseball bat when custom model missing
+    confidence: 0.40
+    frames_required: 8
+    window_frames: 12
+    hand_link_radius_ratio: 0.35 # fraction of person bbox height
+  actions:
+    provider: "heuristic_pose_window"
+    model_path: "ml/models/violence_model.pt" # optional trained video model
+    window_seconds: 2.0
+    threshold: 0.65
+    windows_required: 2
+  anomaly:
+    provider: "lstm_autoencoder"
+    model_path: "ml/models/anomaly_lstm.pt"
+    scaler_path: "ml/models/anomaly_scaler.joblib"
+    sequence_length: 20
+    threshold: 0.75
+    adaptive_learning_rate: 0.02
+    min_threshold: 0.40
+    max_threshold: 0.95
+  sensor_fusion:
+    provider: "rule_based" # rule_based | random_forest
+    rf_model_path: "ml/models/sensor_fusion_rf.joblib"
+    time_window_seconds: 10
+    confidence_boost: 0.20
+
+rules:
+  intrusion:
+    enabled: true
+    dwell_seconds: 1.0
+    severity: "high"
+  loitering:
+    enabled: true
+    dwell_seconds: 60.0
+    severity: "medium"
+  fall:
+    enabled: true
+    angle_threshold_deg: 55.0
+    low_ratio: 0.65 # bbox width/height > ratio or torso near horizontal
+    hold_seconds: 3.0
+    severity: "high"
+  inactivity:
+    enabled: true
+    max_displacement_ratio: 0.08 # of person height
+    hold_seconds: 120.0
+    severity: "medium"
+  running:
+    enabled: true
+    speed_heights_per_sec: 1.6 # uncalibrated fallback: person heights per second
+    hold_seconds: 1.0
+    severity: "low"
+  crowd_surge:
+    enabled: true
+    window_seconds: 5.0
+    count_delta: 4
+    mean_speed_delta: 1.2
+    min_people: 4
+    severity: "medium"
+  weapon_held:
+    enabled: true
+    frames_required: 8
+    window_frames: 12
+    firearm_severity: "critical"
+    other_severity: "high"
+  possible_punch_slap:
+    enabled: true
+    wrist_speed_heights_per_sec: 3.5
+    proximity_heights: 1.2
+    severity: "high"
+  possible_fight:
+    enabled: true
+    min_people: 2
+    proximity_heights: 1.0
+    motion_threshold: 2.0
+    windows_required: 2
+    severity: "high"
+  possible_robbery:
+    enabled: true
+    signals_required: 2
+    proximity_heights: 1.5
+    flight_speed_heights_per_sec: 1.8
+    severity: "critical"
+  abandoned_object:
+    enabled: true
+    still_seconds: 30.0
+    owner_away_heights: 2.5
+    max_move_px: 15.0
+    severity: "high"
+  covered_face:
+    enabled: true
+    hold_seconds: 3.0
+    severity: "medium"
+  possible_vandalism:
+    enabled: true
+    zone_interaction_seconds: 5.0
+    severity: "medium"
+  climbing:
+    enabled: true
+    upward_ratio: 0.45
+    severity: "high"
+
+camera_calibration: {}
