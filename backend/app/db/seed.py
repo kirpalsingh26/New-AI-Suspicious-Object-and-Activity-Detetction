@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import env_settings
 from app.core.security import hash_password
-from app.db.models import User
+from app.db.models import Camera, User
 
 
 def seed_default_users(db: Session) -> None:
@@ -26,3 +26,21 @@ def seed_default_users(db: Session) -> None:
                 )
             )
     db.commit()
+
+
+def seed_default_camera(db: Session) -> None:
+    """Ensure Live Surveillance has a default built-in webcam when no cameras exist yet."""
+    if db.query(Camera).count() == 0:
+        db.add(
+            Camera(
+                name="Built-in Webcam",
+                source_type="webcam",
+                source_uri="0",
+                location="Local Device",
+                zone_group="default",
+                detector_mode="cctv",
+                enabled=True,
+                status="offline",
+            )
+        )
+        db.commit()

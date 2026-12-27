@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import routes_auth, routes_cameras, routes_incidents, routes_sensors, routes_system, routes_zones
 from app.core.config import env_settings
 from app.db.database import Base, SessionLocal, engine
-from app.db.seed import seed_default_users
+from app.db.seed import seed_default_camera, seed_default_users
 from app.services.mqtt_listener import MQTTIngestor
 from app.services.pipeline import pipeline_manager
 
@@ -35,6 +35,7 @@ async def lifespan(_app: FastAPI):
     db = SessionLocal()
     try:
         seed_default_users(db)
+        seed_default_camera(db)
     finally:
         db.close()
 
