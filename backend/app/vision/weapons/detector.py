@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import logging
 import math
-from collections import deque
+import threading
+import uuid
+from collections import Counter, deque
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -13,25 +16,37 @@ from app.vision.types import Detection, ModelHealth, TrackState, WeaponCandidate
 
 logger = logging.getLogger(__name__)
 
-# Grouping taxonomy required by specification
+# Canonical runtime labels. Source dataset/model aliases are normalized before voting.
+WEAPON_CLASS_ALIASES = {
+    "gun": "handgun",
+    "pistol": "handgun",
+    "handgun": "handgun",
+    "rifle": "long_gun",
+    "shotgun": "long_gun",
+    "long gun": "long_gun",
+    "long_gun": "long_gun",
+    "bat": "bat",
+    "baseball bat": "bat",
+    "baseball_bat": "bat",
+    "club": "bat",
+    "rod": "stick_rod",
+    "stick": "stick_rod",
+    "stick or rod": "stick_rod",
+    "stick_rod": "stick_rod",
+    "knife": "knife",
+    "scissors": "scissors",
+    "axe": "axe",
+}
+
 WEAPON_TAXONOMY: dict[str, tuple[str, str]] = {
     # class_name -> (group_type: firearm|sharp|blunt, length_class: short|long)
     "handgun": ("firearm", "short"),
-    "pistol": ("firearm", "short"),
-    "gun": ("firearm", "short"),
-    "long gun": ("firearm", "long"),
-    "rifle": ("firearm", "long"),
-    "shotgun": ("firearm", "long"),
+    "long_gun": ("firearm", "long"),
     "knife": ("sharp", "short"),
     "scissors": ("sharp", "short"),
     "axe": ("sharp", "long"),
     "bat": ("blunt", "long"),
-    "baseball bat": ("blunt", "long"),
     "stick_rod": ("blunt", "long"),
-    "stick": ("blunt", "long"),
-    "rod": ("blunt", "long"),
-    "stick or rod": ("blunt", "long"),
-    "club": ("blunt", "long"),
 }
 
 COCO_WEAPON_PROXY_MAP: dict[str, str] = {
@@ -52,18 +67,91 @@ def _box_iou(a: tuple[float, float, float, float], b: tuple[float, float, float,
     return inter / max(1e-6, aa + ab - inter)
 
 
-def _nms_candidates(
-    items: list[tuple[tuple[float, float, float, float], str, str, str, float, str]],
+def _same_object_boxes(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+    iou_thresh: float,
+    nested_overlap_thresh: float,
+) -> bool:
+    overlap = _box_iou(a, b)
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    if inter / max(1e-6, min(area_a, area_b)) >= nested_overlap_thresh:
+        return True
+    if overlap < iou_thresh:
+        return False
+    center_a = ((a[0] + a[2]) / 2, (a[1] + a[3]) / 2)
+    center_b = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+    distance = math.hypot(center_a[0] - center_b[0], center_a[1] - center_b[1])
+    diag_a = math.hypot(max(0.0, a[2] - a[0]), max(0.0, a[3] - a[1]))
+    diag_b = math.hypot(max(0.0, b[2] - b[0]), max(0.0, b[3] - b[1]))
+    return distance <= max(4.0, 0.2 * min(diag_a, diag_b))
+
+
+Candidate = tuple[tuple[float, float, float, float], str, str, str, float, str]
+
+
+@dataclass
+class _WeaponObjectTrack:
+    object_id: int
+    bbox: tuple[float, float, float, float]
+    last_seen_frame: int
+    linked_track_id: int | None
+    class_votes: deque[dict[str, float]]
+    source_model: str
+
+
+def _merge_candidate_clusters(
+    items: list[Candidate],
     iou_thresh: float = 0.5,
-) -> list[tuple[tuple[float, float, float, float], str, str, str, float, str]]:
-    """Class-aware greedy NMS to merge full-frame and enlarged hand-crop weapon boxes."""
-    ordered = sorted(items, key=lambda x: x[4], reverse=True)
-    kept: list[tuple[tuple[float, float, float, float], str, str, str, float, str]] = []
-    for cand in ordered:
-        if any(k[1] == cand[1] and _box_iou(k[0], cand[0]) >= iou_thresh for k in kept):
-            continue
-        kept.append(cand)
-    return kept
+    nested_overlap_thresh: float = 0.9,
+) -> list[list[Candidate]]:
+    """Cluster overlapping boxes without class gating, retaining class evidence for voting."""
+    clusters: list[list[Candidate]] = []
+    for candidate in sorted(items, key=lambda x: x[4], reverse=True):
+        cluster = next(
+            (
+                group
+                for group in clusters
+                if _same_object_boxes(group[0][0], candidate[0], iou_thresh, nested_overlap_thresh)
+            ),
+            None,
+        )
+        if cluster is None:
+            clusters.append([candidate])
+        else:
+            cluster.append(candidate)
+    return clusters
+
+
+def _nms_candidates(
+    items: list[Candidate],
+    iou_thresh: float = 0.5,
+    nested_overlap_thresh: float = 0.9,
+) -> list[Candidate]:
+    """Class-agnostic NMS, including near-total containment of a smaller box."""
+    return [
+        group[0]
+        for group in _merge_candidate_clusters(items, iou_thresh, nested_overlap_thresh)
+    ]
+
+
+def _vote_weapon_class(
+    votes: list[dict[str, float]],
+    ambiguity_margin: float,
+) -> tuple[str, dict[str, float]]:
+    totals: Counter[str] = Counter()
+    for vote in votes:
+        totals.update(vote)
+    ranked = totals.most_common()
+    if not ranked:
+        return "unidentified weapon", {}
+    if len(ranked) > 1 and (ranked[0][1] - ranked[1][1]) / max(ranked[0][1], 1e-6) <= ambiguity_margin:
+        return "unidentified weapon", dict(totals)
+    return ranked[0][0], dict(totals)
 
 
 class WeaponDetector(BaseWeaponDetector):
@@ -101,7 +189,11 @@ class WeaponDetector(BaseWeaponDetector):
         self._model = None
         self._status = "unavailable"
         self._details = "Not loaded"
-        self._hit_windows: dict[tuple[int, str], deque[bool]] = {}
+        self._frame_counts: dict[int, int] = {}
+        self._next_object_ids: dict[int, int] = {}
+        self._object_tracks: dict[int, dict[int, _WeaponObjectTrack]] = {}
+        self._camera_session_ids: dict[int, str] = {}
+        self._state_lock = threading.Lock()
         self._load()
 
     def set_proxy_model(self, yolo_model: Any | None) -> None:
@@ -141,10 +233,10 @@ class WeaponDetector(BaseWeaponDetector):
             if not mapped:
                 return None
             key = mapped
+        key = WEAPON_CLASS_ALIASES.get(key, key)
         if key in WEAPON_TAXONOMY:
             grp, length = WEAPON_TAXONOMY[key]
-            canonical = "bat" if key == "baseball bat" else key
-            return canonical, grp, length
+            return key, grp, length
         return None
 
     def _hand_crop_regions(self, frame: np.ndarray, tracks: list[TrackState]) -> list[tuple[int, int, int, int]]:
@@ -183,8 +275,9 @@ class WeaponDetector(BaseWeaponDetector):
         offset_xy: tuple[int, int],
         is_proxy: bool,
         src_tag: str,
-    ) -> list[tuple[tuple[float, float, float, float], str, str, str, float, str]]:
-        out: list[tuple[tuple[float, float, float, float], str, str, str, float, str]] = []
+        raw_out: list[dict[str, Any]] | None = None,
+    ) -> list[Candidate]:
+        out: list[Candidate] = []
         if model is None or image is None or image.size == 0:
             return out
         ox, oy = offset_xy
@@ -225,6 +318,16 @@ class WeaponDetector(BaseWeaponDetector):
                         continue
                 bbox = (float(box[0]) + ox, float(box[1]) + oy, float(box[2]) + ox, float(box[3]) + oy)
                 out.append((bbox, canonical, grp, length, float(conf), src_tag))
+                if raw_out is not None:
+                    raw_out.append({
+                        "bbox": [round(v, 1) for v in bbox],
+                        "class_name": raw_cls.strip().lower(),
+                        "canonical_class": canonical,
+                        "confidence": round(float(conf), 4),
+                        "source": "hand_crop" if "hand_crop" in src_tag else "full_frame",
+                        "model": src_tag,
+                        "object_id": None,
+                    })
         return out
 
     def _link_to_person(
@@ -269,19 +372,34 @@ class WeaponDetector(BaseWeaponDetector):
                         best_hand = "bbox"
         return best_track, best_hand
 
-    def detect(self, frame: np.ndarray, detections: list[Detection], tracks: list[TrackState]) -> list[WeaponCandidate]:
-        raw_candidates: list[tuple[tuple[float, float, float, float], str, str, str, float, str]] = []
+    def detect(
+        self,
+        frame: np.ndarray,
+        detections: list[Detection],
+        tracks: list[TrackState],
+        camera_id: int = 0,
+        raw_out: list[dict[str, Any]] | None = None,
+    ) -> list[WeaponCandidate]:
+        raw_candidates: list[Candidate] = []
+        raw_records = raw_out if raw_out is not None else []
+        raw_start = len(raw_records)
 
         if self._model is not None:
             # 1. Full-frame pass
             raw_candidates.extend(
-                self._run_yolo_on_image(self._model, frame, self.imgsz, (0, 0), is_proxy=False, src_tag="custom")
+                self._run_yolo_on_image(
+                    self._model, frame, self.imgsz, (0, 0), is_proxy=False,
+                    src_tag="custom", raw_out=raw_records,
+                )
             )
             # 2. Enlarged hand-crop passes
             for (cx1, cy1, cx2, cy2) in self._hand_crop_regions(frame, tracks):
                 crop = frame[cy1:cy2, cx1:cx2]
                 raw_candidates.extend(
-                    self._run_yolo_on_image(self._model, crop, self.hand_crop_imgsz, (cx1, cy1), is_proxy=False, src_tag="custom_hand_crop")
+                    self._run_yolo_on_image(
+                        self._model, crop, self.hand_crop_imgsz, (cx1, cy1), is_proxy=False,
+                        src_tag="custom_hand_crop", raw_out=raw_records,
+                    )
                 )
         elif self.coco_proxy_enabled:
             # 1. Reuse full-frame COCO detections already computed
@@ -290,53 +408,164 @@ class WeaponDetector(BaseWeaponDetector):
                 if info and d.confidence >= self.confidence:
                     canonical, grp, length = info
                     raw_candidates.append((d.bbox, canonical, grp, length, d.confidence, "coco_proxy"))
+                    raw_records.append({
+                        "bbox": [round(v, 1) for v in d.bbox],
+                        "class_name": d.class_name.strip().lower(),
+                        "canonical_class": canonical,
+                        "confidence": round(float(d.confidence), 4),
+                        "source": "full_frame",
+                        "model": "coco_proxy",
+                        "object_id": None,
+                    })
             # 2. Enlarged hand-crop pass using shared YOLO detector model (if provided)
             if self._proxy_yolo_model is not None:
                 for (cx1, cy1, cx2, cy2) in self._hand_crop_regions(frame, tracks):
                     crop = frame[cy1:cy2, cx1:cx2]
                     raw_candidates.extend(
                         self._run_yolo_on_image(
-                            self._proxy_yolo_model, crop, self.hand_crop_imgsz, (cx1, cy1), is_proxy=True, src_tag="coco_proxy_hand_crop"
+                            self._proxy_yolo_model,
+                            crop,
+                            self.hand_crop_imgsz,
+                            (cx1, cy1),
+                            is_proxy=True,
+                            src_tag="coco_proxy_hand_crop",
+                            raw_out=raw_records,
                         )
                     )
 
-        merged = _nms_candidates(raw_candidates, iou_thresh=0.5)
-
-        seen_keys: set[tuple[int, str]] = set()
+        clusters = _merge_candidate_clusters(raw_candidates, iou_thresh=0.5)
         out: list[WeaponCandidate] = []
-        for bbox, cname, grp, length, conf, src_model in merged:
-            tid, hand = self._link_to_person(bbox, tracks)
-            # ALWAYS include detected weapons even if they cannot be linked to a hand (tid=None)
-            key = (tid if tid is not None else -1, cname)
-            seen_keys.add(key)
-            dq = self._hit_windows.setdefault(key, deque(maxlen=self.window_frames))
-            dq.append(True)
-            hits = sum(1 for x in dq if x)
-            out.append(
-                WeaponCandidate(
-                    bbox=bbox,
-                    class_name=cname,
-                    group_type=grp,
-                    length_class=length,
-                    confidence=round(conf, 4),
-                    linked_track_id=tid,
-                    linked_hand=hand or "unlinked",
-                    source_model=src_model,
+        observations: list[dict[str, Any]] = []
+        for cluster in clusters:
+            representative = cluster[0]
+            scores: dict[str, float] = {}
+            for item in cluster:
+                scores[item[1]] = max(scores.get(item[1], 0.0), item[4])
+            sources = sorted({item[5] for item in cluster})
+            tid, hand = self._link_to_person(representative[0], tracks)
+            observations.append({
+                "bbox": representative[0],
+                "scores": scores,
+                "source_model": "+".join(sources),
+                "linked_track_id": tid,
+                "linked_hand": hand or "unlinked",
+                "confidence": representative[4],
+            })
+
+        with self._state_lock:
+            camera_session_id = self._camera_session_ids.setdefault(camera_id, uuid.uuid4().hex[:12])
+            frame_index = self._frame_counts.get(camera_id, 0) + 1
+            self._frame_counts[camera_id] = frame_index
+            camera_tracks = self._object_tracks.setdefault(camera_id, {})
+            for object_id, object_track in list(camera_tracks.items()):
+                if frame_index - object_track.last_seen_frame > self.window_frames:
+                    del camera_tracks[object_id]
+
+            frame_h, frame_w = frame.shape[:2]
+            max_dim = max(frame_h, frame_w)
+            edges: list[tuple[float, int, int]] = []
+            for obs_idx, obs in enumerate(observations):
+                obox = obs["bbox"]
+                ocx, ocy = (obox[0] + obox[2]) / 2, (obox[1] + obox[3]) / 2
+                ow = max(1.0, obox[2] - obox[0])
+                oh = max(1.0, obox[3] - obox[1])
+                for object_id, object_track in camera_tracks.items():
+                    if object_track.linked_track_id is not None and obs["linked_track_id"] is not None:
+                        if object_track.linked_track_id != obs["linked_track_id"]:
+                            continue
+                    tbox = object_track.bbox
+                    tcx, tcy = (tbox[0] + tbox[2]) / 2, (tbox[1] + tbox[3]) / 2
+                    tw = max(1.0, tbox[2] - tbox[0])
+                    th = max(1.0, tbox[3] - tbox[1])
+                    distance = math.hypot(ocx - tcx, ocy - tcy)
+                    gate = max(
+                        48.0,
+                        0.08 * max_dim,
+                        min(1.5 * math.hypot(max(ow, tw), max(oh, th)), 0.2 * max_dim),
+                    )
+                    overlap = _box_iou(tbox, obox)
+                    if overlap < 0.05 and distance > gate:
+                        continue
+                    score = overlap + 0.2 * max(0.0, 1.0 - distance / gate)
+                    edges.append((score, obs_idx, object_id))
+
+            assigned_obs: dict[int, int] = {}
+            assigned_objects: set[int] = set()
+            current_seen_objects: set[int] = set()
+            for _, obs_idx, object_id in sorted(edges, reverse=True):
+                if obs_idx not in assigned_obs and object_id not in assigned_objects:
+                    assigned_obs[obs_idx] = object_id
+                    assigned_objects.add(object_id)
+
+            for obs_idx, obs in enumerate(observations):
+                object_id = assigned_obs.get(obs_idx)
+                if object_id is None:
+                    object_id = self._next_object_ids.get(camera_id, 0) + 1
+                    self._next_object_ids[camera_id] = object_id
+                    camera_tracks[object_id] = _WeaponObjectTrack(
+                        object_id=object_id,
+                        bbox=obs["bbox"],
+                        last_seen_frame=frame_index,
+                        linked_track_id=obs["linked_track_id"],
+                        class_votes=deque(maxlen=self.window_frames),
+                        source_model=obs["source_model"],
+                    )
+                object_track = camera_tracks[object_id]
+                object_track.bbox = obs["bbox"]
+                object_track.last_seen_frame = frame_index
+                object_track.linked_track_id = obs["linked_track_id"] or object_track.linked_track_id
+                object_track.source_model = obs["source_model"]
+                object_track.class_votes.append(obs["scores"])
+                current_seen_objects.add(object_id)
+                class_name, totals = _vote_weapon_class(
+                    list(object_track.class_votes),
+                    float(config_manager.get("models.weapons.ambiguity_margin", 0.15)),
+                )
+                hits = sum(bool(vote) for vote in object_track.class_votes)
+                observation_count = max(1, hits)
+                confidence = max(totals.values(), default=obs["confidence"]) / observation_count
+                group_type, length_class = WEAPON_TAXONOMY.get(class_name, ("unknown", "unknown"))
+                out.append(WeaponCandidate(
+                    bbox=obs["bbox"],
+                    class_name=class_name,
+                    group_type=group_type,
+                    length_class=length_class,
+                    confidence=round(min(1.0, confidence), 4),
+                    object_id=object_id,
+                    object_key=f"{camera_session_id}:{camera_id}:{object_id}",
+                    linked_track_id=obs["linked_track_id"],
+                    linked_hand=obs["linked_hand"],
+                    source_model=obs["source_model"],
                     consecutive_hits=hits,
                     window_size=self.window_frames,
-                )
-            )
+                    class_scores={key: round(value, 4) for key, value in totals.items()},
+                    review_required=class_name == "unidentified weapon",
+                ))
 
-        stale: list[tuple[int, str]] = []
-        for key, dq in self._hit_windows.items():
-            if key not in seen_keys:
-                dq.append(False)
-                if not any(dq):
-                    stale.append(key)
-        for key in stale:
-            del self._hit_windows[key]
+            for object_id, object_track in camera_tracks.items():
+                if object_id not in current_seen_objects:
+                    object_track.class_votes.append({})
+
+        for raw in raw_records[raw_start:]:
+            raw_box = tuple(float(value) for value in raw["bbox"])
+            matches = [
+                weapon
+                for weapon in out
+                if raw["canonical_class"] in weapon.class_scores
+                and _same_object_boxes(raw_box, weapon.bbox, 0.5, 0.9)
+            ]
+            if matches:
+                raw["object_id"] = matches[0].object_id
 
         return out
+
+    def reset_camera(self, camera_id: int, reset_ids: bool = False) -> None:
+        with self._state_lock:
+            self._object_tracks.pop(camera_id, None)
+            self._frame_counts.pop(camera_id, None)
+            if reset_ids:
+                self._next_object_ids.pop(camera_id, None)
+                self._camera_session_ids.pop(camera_id, None)
 
     def health(self) -> ModelHealth:
         return ModelHealth(

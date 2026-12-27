@@ -136,7 +136,9 @@ def render_overlay(
         wcol = (0, 0, 255) if wp.group_type == "firearm" else (0, 120, 255)
         cv2.rectangle(canvas, (wx1, wy1), (wx2, wy2), wcol, 3)
         link_txt = f"#{wp.linked_track_id}:{wp.linked_hand}" if wp.linked_track_id is not None else "unlinked"
-        tag = f"WEAPON: {wp.class_name} ({wp.confidence:.2f}, {link_txt}) {wp.consecutive_hits}/{wp.window_size}"
+        object_tag = f"object #{wp.object_id}" if wp.object_id is not None else "object unknown"
+        review_tag = " | REVIEW" if wp.review_required else ""
+        tag = f"WEAPON: {wp.class_name} ({wp.confidence:.2f}, {object_tag}, {link_txt}) {wp.consecutive_hits}/{wp.window_size}{review_tag}"
         cv2.putText(canvas, tag, (wx1, max(20, wy1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.52, wcol, 2, cv2.LINE_AA)
 
     # Minimal HUD

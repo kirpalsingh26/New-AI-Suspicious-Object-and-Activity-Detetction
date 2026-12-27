@@ -117,6 +117,8 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
             "media_time_s": float(media_t) if media_t is not None else None,
             "event_type": ev.event_type,
             "label": ev.label,
+            "weapon_object_id": expl.get("weapon_object_id") if ev.event_type == "weapon_held" else None,
+            "weapon_object_key": expl.get("weapon_object_key") if ev.event_type == "weapon_held" else None,
             "track_ids": ev.track_ids_json or [],
             "severity": a.severity,
             "confidence": round(float(ev.confidence), 3),
@@ -141,17 +143,26 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
     objects_detected = sorted(
         set(t.class_name for t in track_rows) | (set(pipe.seen_object_classes) if pipe else set())
     )
-    weapon_alert_summaries: list[str] = []
+    weapon_summaries: dict[tuple[str, int | str], str] = {}
     for e in timeline_events:
         if "weapon" in e["event_type"].lower():
             holder = f"holder #{e['track_ids'][0]}" if e["track_ids"] else "unlinked"
-            weapon_alert_summaries.append(f"{e['label']} · {holder} · {e['confidence']:.0%}")
-    live_weapon_summaries: list[str] = []
+            object_id = e.get("weapon_object_id")
+            object_key = e.get("weapon_object_key") or object_id
+            summary_key = ("object", object_key) if object_key is not None else ("alert", e["alert_id"])
+            weapon_summaries[summary_key] = f"{e['label']} · {holder} · {e['confidence']:.0%}"
     if pipe and getattr(pipe, "seen_weapon_stats", None):
         for wkey, st in pipe.seen_weapon_stats.items():
+            object_id = st.get("object_id")
+            object_key = st.get("object_key") or object_id
+            summary_key = ("object", object_key) if object_key is not None else ("live", wkey)
+            if summary_key in weapon_summaries:
+                continue
             h_txt = f"holder #{st['holder_id']}" if st.get("holder_id") is not None else "unlinked"
-            live_weapon_summaries.append(f"{wkey} · {h_txt} · max {float(st['confidence']):.0%}")
-    possible_weapons = sorted(set(weapon_alert_summaries) | set(live_weapon_summaries))
+            label = str(st["class_name"])
+            review = " · review required" if st.get("review_required") else ""
+            weapon_summaries[summary_key] = f"Object #{object_id}: {label} · {h_txt} · max {float(st['confidence']):.0%}{review}"
+    possible_weapons = sorted(weapon_summaries.values())
 
     by_type = dict(Counter(e["event_type"] for e in timeline_events))
     by_severity = dict(Counter(e["severity"] for e in timeline_events))
@@ -239,7 +250,8 @@ def render_report_csv(report: dict[str, Any]) -> str:
     w.writerow(["# Critical Alerts", s["critical_alerts"]])
     w.writerow([])
     w.writerow([
-        "alert_id", "timestamp", "media_time_s", "event_type", "label", "track_ids",
+        "alert_id", "timestamp", "media_time_s", "event_type", "label", "weapon_object_id",
+        "weapon_object_key", "track_ids",
         "severity", "confidence", "rule_or_model", "operator_status",
         "gemini_verdict", "gemini_disagreement", "gemini_reason", "summary",
     ])
@@ -254,6 +266,8 @@ def render_report_csv(report: dict[str, Any]) -> str:
                 e["media_time_s"] if e["media_time_s"] is not None else "",
                 e["event_type"],
                 e["label"],
+                e.get("weapon_object_id"),
+                e.get("weapon_object_key"),
                 ";".join(str(x) for x in e["track_ids"]),
                 e["severity"],
                 e["confidence"],

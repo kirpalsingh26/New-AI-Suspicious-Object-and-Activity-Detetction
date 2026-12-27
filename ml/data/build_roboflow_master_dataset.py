@@ -1,12 +1,13 @@
 """Build the clean, globally deduplicated, CC BY 4.0 6-class weapon dataset from Roboflow + COCO val2017.
 
-Classes (6 real licensed classes; stick_rod has 0 licensed images and is flagged separately):
+Classes (7 canonical classes; stick_rod has 0 licensed images in these sources):
   0: handgun
   1: long_gun
   2: knife
   3: scissors
   4: bat
-  5: axe
+  5: stick_rod
+  6: axe
 
 Strict quality controls:
   - Per-source explicit class mapping (drops Gunmen, person, knife_attacker, Missile, Tank, rpg, blunt object).
@@ -35,14 +36,32 @@ RAW = ROOT / "Dataset" / "weapons_raw"
 OUT = ROOT / "Dataset" / "weapons_rf_clean"
 SAMPLES_DIR = ROOT / "docs" / "weapon_samples_v2"
 
-CLASSES = ["handgun", "long_gun", "knife", "scissors", "bat", "axe"]
+CLASSES = ["handgun", "long_gun", "knife", "scissors", "bat", "stick_rod", "axe"]
 C2ID = {c: i for i, c in enumerate(CLASSES)}
+CLASS_ALIASES = {
+    "gun": "handgun",
+    "pistol": "handgun",
+    "handgun": "handgun",
+    "rifle": "long_gun",
+    "shotgun": "long_gun",
+    "long gun": "long_gun",
+    "long_gun": "long_gun",
+    "bat": "bat",
+    "baseball bat": "bat",
+    "baseball_bat": "bat",
+    "club": "bat",
+    "stick": "stick_rod",
+    "rod": "stick_rod",
+    "stick or rod": "stick_rod",
+    "stick_rod": "stick_rod",
+}
 COLORS = [
     (0, 0, 255),      # handgun - red
     (0, 100, 255),    # long_gun - orange-red
     (0, 190, 255),    # knife - amber
     (0, 230, 230),    # scissors - yellow
     (255, 160, 0),    # bat - blue
+    (160, 80, 200),   # stick_rod - purple
     (60, 200, 60),    # axe - green
 ]
 
@@ -178,7 +197,7 @@ def clean_yolo_lines(lbl_p: Path | None, src_names: dict[int, str], cmap: dict[s
             saw_invalid = True
             continue
         raw_name = src_names.get(cid, str(cid)).strip().lower()
-        target = cmap.get(raw_name)
+        target = cmap.get(raw_name) or CLASS_ALIASES.get(raw_name)
         if target is None:
             saw_unmapped = True
             continue

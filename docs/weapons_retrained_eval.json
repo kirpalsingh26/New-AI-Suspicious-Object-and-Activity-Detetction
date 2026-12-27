@@ -1,0 +1,203 @@
+{
+  "base_model": "ml/models/yolo11s.pt",
+  "trained_classes": [
+    "handgun",
+    "long_gun",
+    "knife",
+    "scissors",
+    "bat",
+    "stick_rod",
+    "axe"
+  ],
+  "untrained_classes": [
+    "stick_rod"
+  ],
+  "class_training_instances": {
+    "handgun": 1465,
+    "long_gun": 1396,
+    "knife": 1162,
+    "scissors": 24,
+    "bat": 880,
+    "stick_rod": 0,
+    "axe": 128
+  },
+  "eval_split": "test",
+  "epochs": 40,
+  "imgsz": 640,
+  "batch": 32,
+  "device": "mps",
+  "training_seconds": 6890.6,
+  "seconds_per_epoch": 172.3,
+  "tuned_val_thresholds": {
+    "handgun": 0.496,
+    "long_gun": 0.474,
+    "knife": 0.516,
+    "scissors": 0.2,
+    "bat": 0.331,
+    "axe": 0.539
+  },
+  "overall": {
+    "precision": 0.8558,
+    "recall": 0.5942,
+    "f1": 0.7014,
+    "mAP50": 0.6568,
+    "mAP50_95": 0.4125
+  },
+  "per_class": {
+    "handgun": {
+      "precision": 0.8499,
+      "recall": 0.7322,
+      "f1": 0.7867,
+      "mAP50": 0.8211,
+      "mAP50_95": 0.5088,
+      "val_threshold": 0.496
+    },
+    "long_gun": {
+      "precision": 0.8552,
+      "recall": 0.762,
+      "f1": 0.8059,
+      "mAP50": 0.8174,
+      "mAP50_95": 0.5375,
+      "val_threshold": 0.474
+    },
+    "knife": {
+      "precision": 0.8267,
+      "recall": 0.5405,
+      "f1": 0.6537,
+      "mAP50": 0.6211,
+      "mAP50_95": 0.3738,
+      "val_threshold": 0.516
+    },
+    "scissors": {
+      "precision": 1.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "mAP50": 0.1223,
+      "mAP50_95": 0.0556,
+      "val_threshold": 0.2
+    },
+    "bat": {
+      "precision": 0.8227,
+      "recall": 0.6417,
+      "f1": 0.721,
+      "mAP50": 0.7295,
+      "mAP50_95": 0.4167,
+      "val_threshold": 0.331
+    },
+    "axe": {
+      "precision": 0.7804,
+      "recall": 0.8889,
+      "f1": 0.8311,
+      "mAP50": 0.8295,
+      "mAP50_95": 0.5824,
+      "val_threshold": 0.539
+    }
+  },
+  "confusion_matrix": {
+    "labels": [
+      "handgun",
+      "long_gun",
+      "knife",
+      "scissors",
+      "bat",
+      "stick_rod",
+      "axe",
+      "background"
+    ],
+    "matrix": [
+      [
+        210,
+        14,
+        7,
+        0,
+        0,
+        0,
+        0,
+        3406
+      ],
+      [
+        13,
+        308,
+        3,
+        1,
+        0,
+        0,
+        1,
+        3086
+      ],
+      [
+        1,
+        6,
+        152,
+        6,
+        4,
+        0,
+        3,
+        6754
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        427
+      ],
+      [
+        0,
+        1,
+        1,
+        0,
+        162,
+        0,
+        0,
+        2726
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        6,
+        0,
+        0,
+        0,
+        30,
+        446
+      ],
+      [
+        8,
+        24,
+        34,
+        1,
+        21,
+        0,
+        2,
+        0
+      ]
+    ]
+  },
+  "weights_path": "ml/models/weapons_retrained.pt",
+  "requested_epochs": 40,
+  "batch_schedule": [
+    {
+      "epochs": "1-10",
+      "batch": 16
+    },
+    {
+      "epochs": "11-40",
+      "batch": 32
+    }
+  ],
+  "training_time_note": "Total includes both the initial run and resumed run; elapsed times were aggregated from the training runs."
+}

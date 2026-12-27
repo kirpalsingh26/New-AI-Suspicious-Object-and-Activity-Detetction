@@ -130,7 +130,18 @@ def analyze_uploaded_photo(
         pipeline_manager.pose.estimate(frame, tracks)
         pipeline_manager.hands.analyze(frame, tracks, detections)
         pipeline_manager.face.analyze(frame, tracks)
-        weapons = pipeline_manager.weapons.detect(frame, detections, tracks)
+        raw_weapon_candidates: list[dict[str, object]] = []
+        photo_tracking_id = -(uuid.uuid4().int & 0x7FFFFFFF)
+        try:
+            weapons = pipeline_manager.weapons.detect(
+                frame,
+                detections,
+                tracks,
+                camera_id=photo_tracking_id,
+                raw_out=raw_weapon_candidates,
+            )
+        finally:
+            pipeline_manager.weapons.reset_camera(photo_tracking_id, reset_ids=True)
         before_n = len(detections)
         detections, tracks = suppress_conflicting_coco_detections(detections, tracks, weapons)
         suppressed_count = max(0, before_n - len(detections))
@@ -185,13 +196,17 @@ def analyze_uploaded_photo(
                 "group_type": wp.group_type,
                 "length_class": wp.length_class,
                 "confidence": round(float(wp.confidence), 3),
+                "object_id": wp.object_id,
                 "linked_track_id": wp.linked_track_id,
                 "linked_hand": wp.linked_hand,
                 "source_model": wp.source_model,
+                "class_scores": wp.class_scores,
+                "review_required": wp.review_required,
                 "severity": "critical" if wp.group_type == "firearm" else "high",
             }
             for wp in weapons
         ],
+        "raw_weapon_candidates": raw_weapon_candidates,
     }
 
 

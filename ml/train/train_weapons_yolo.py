@@ -21,18 +21,63 @@ Features:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import shutil
 import time
 from pathlib import Path
 
 import numpy as np
+import yaml
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BASE = "yolo11s.pt"
 DEFAULT_OUT = ROOT / "ml" / "models" / "weapons.pt"
 TARGET_CLASSES = ["handgun", "long_gun", "knife", "scissors", "bat", "stick_rod", "axe"]
+
+
+def count_training_instances(data_yaml: str | Path) -> dict[str, int]:
+    data_path = Path(data_yaml)
+    data = yaml.safe_load(data_path.read_text(encoding="utf-8"))
+    names = data.get("names") or {}
+    if isinstance(names, list):
+        id_to_name = {idx: str(name) for idx, name in enumerate(names)}
+    else:
+        id_to_name = {int(idx): str(name) for idx, name in names.items()}
+    root = Path(data.get("path") or data_path.parent)
+    train_images = root / str(data.get("train", "train/images"))
+    train_labels = train_images.parent / "labels"
+    counts = {name: 0 for name in id_to_name.values()}
+    if train_labels.exists():
+        for label_path in train_labels.rglob("*.txt"):
+            for line in label_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.split()
+                if len(parts) < 5:
+                    continue
+                class_id = int(float(parts[0]))
+                class_name = id_to_name.get(class_id)
+                if class_name is not None:
+                    counts[class_name] += 1
+    return counts
+
+
+def read_training_history(results_csv: str | Path) -> tuple[float | None, int]:
+    path = Path(results_csv)
+    if not path.exists():
+        return None, 0
+    with path.open(newline="", encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    if not rows:
+        return None, 0
+    total_s = 0.0
+    previous_s = 0.0
+    for row in rows:
+        elapsed_s = float(row["time"])
+        if elapsed_s < previous_s:
+            total_s += previous_s
+        previous_s = elapsed_s
+    return total_s + previous_s, len(rows)
 
 
 def tune_per_class_thresholds(val_results) -> dict[str, float]:
@@ -78,7 +123,13 @@ def main() -> None:
         ckpt = ROOT / "ml" / "runs" / args.name / "weights" / "last.pt"
         if not ckpt.exists():
             raise SystemExit(f"Checkpoint not found: {ckpt}")
-        results = YOLO(str(ckpt)).train(resume=True)
+        results = YOLO(str(ckpt)).train(
+            resume=True,
+            batch=args.batch,
+            device=args.device,
+            workers=args.workers,
+            imgsz=args.imgsz,
+        )
     else:
         model = YOLO(args.base)
         results = model.train(
@@ -97,7 +148,9 @@ def main() -> None:
             exist_ok=True,
             plots=True,
         )
-    elapsed_s = time.perf_counter() - t0
+    elapsed_s, completed_epochs = read_training_history(Path(results.save_dir) / "results.csv")
+    if elapsed_s is None:
+        elapsed_s = time.perf_counter() - t0
 
     best = Path(results.save_dir) / "weights" / "best.pt"
     out_path = Path(args.out)
@@ -147,18 +200,21 @@ def main() -> None:
     overall_f1 = (2.0 * overall_p * overall_r / (overall_p + overall_r)) if (overall_p + overall_r) > 0 else 0.0
 
     trained_classes = [str(names.get(i, str(i))) for i in range(len(names))]
-    untrained_classes = [c for c in TARGET_CLASSES if c not in trained_classes]
+    training_instances = count_training_instances(args.data)
+    untrained_classes = [c for c in TARGET_CLASSES if training_instances.get(c, 0) == 0]
     report = {
         "base_model": args.base,
         "trained_classes": trained_classes,
         "untrained_classes": untrained_classes,
+        "class_training_instances": training_instances,
         "eval_split": eval_split,
-        "epochs": args.epochs,
+        "epochs": completed_epochs or args.epochs,
+        "requested_epochs": args.epochs,
         "imgsz": args.imgsz,
         "batch": args.batch,
         "device": args.device,
         "training_seconds": round(elapsed_s, 1),
-        "seconds_per_epoch": round(elapsed_s / max(1, args.epochs), 1),
+        "seconds_per_epoch": round(elapsed_s / max(1, completed_epochs or args.epochs), 1),
         "tuned_val_thresholds": tuned_thresholds,
         "overall": {
             "precision": round(overall_p, 4),

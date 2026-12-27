@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 import numpy as np
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import config_manager
 from app.db.models import Alert, Camera, EventRecord, SensorReading
@@ -46,11 +46,13 @@ class AlertManager:
         now_ts = float(event.get("timestamp", time.time()))
         cooldown_key = str(event.get("cooldown_key") or f"{event['event_type']}:{event['camera_id']}")
         cooldown_s = float(config_manager.get("system.alert_cooldown_seconds", 20))
+        is_weapon_event = event.get("event_type") == "weapon_held"
 
-        last = self._last_fired.get(cooldown_key)
-        if last is not None and (now_ts - last) < cooldown_s:
-            return None
-        self._last_fired[cooldown_key] = now_ts
+        if not is_weapon_event:
+            last = self._last_fired.get(cooldown_key)
+            if last is not None and (now_ts - last) < cooldown_s:
+                return None
+            self._last_fired[cooldown_key] = now_ts
 
         camera_id = int(event["camera_id"])
         cam = db.query(Camera).filter(Camera.id == camera_id).first()
@@ -112,6 +114,51 @@ class AlertManager:
                 "zone_group": zone_group,
             }
             event["explanation"] = expl
+
+        if is_weapon_event:
+            existing = (
+                db.query(Alert)
+                .options(joinedload(Alert.event))
+                .filter(Alert.camera_id == camera_id, Alert.cooldown_key == cooldown_key)
+                .order_by(Alert.created_at.asc())
+                .first()
+            )
+            if existing is not None:
+                ev_rec = existing.event
+                label_changed = ev_rec.label != event["label"]
+                severity_changed = ev_rec.severity != event["severity"]
+                if label_changed or severity_changed:
+                    ev_rec.label = event["label"]
+                    ev_rec.severity = event["severity"]
+                    ev_rec.confidence = float(event.get("confidence", 0.0))
+                    ev_rec.track_ids_json = event.get("track_ids") or []
+                    ev_rec.explanation_json = event.get("explanation") or {}
+                    ev_rec.summary_text = event.get("summary_text", "")
+                    ev_rec.is_uncertain = bool(event.get("is_uncertain", False))
+                    ev_rec.end_time = datetime.fromtimestamp(now_ts, tz=timezone.utc)
+                    existing.severity = ev_rec.severity
+                    existing.title = ev_rec.label
+                    existing.message = ev_rec.summary_text
+                    db.commit()
+                    db.refresh(existing)
+                if label_changed and self.on_alert_callback:
+                    try:
+                        self.on_alert_callback({
+                            "id": existing.id,
+                            "event_id": ev_rec.id,
+                            "camera_id": camera_id,
+                            "severity": existing.severity,
+                            "title": existing.title,
+                            "message": existing.message,
+                            "status": existing.status,
+                            "event_type": ev_rec.event_type,
+                            "confidence": ev_rec.confidence,
+                            "is_uncertain": ev_rec.is_uncertain,
+                            "created_at": existing.created_at.isoformat(),
+                        })
+                    except Exception:
+                        logger.exception("Error invoking alert callback for updated weapon alert")
+                return existing
 
         ev_rec = EventRecord(
             camera_id=camera_id,

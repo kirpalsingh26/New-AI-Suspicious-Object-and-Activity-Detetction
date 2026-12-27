@@ -456,38 +456,45 @@ class RuleEngine:
                 if wp.consecutive_hits >= req_hits and (not require_link or wp.linked_track_id is not None):
                     is_firearm = wp.group_type == "firearm"
                     sev = str(wcfg.get("firearm_severity", "critical")) if is_firearm else str(wcfg.get("other_severity", "high"))
+                    label = f"Possible Weapon ({wp.class_name})"
                     if wp.linked_track_id is not None:
                         link_desc = f"linked to person #{wp.linked_track_id}'s {wp.linked_hand or 'hand'}"
                         tid_list = [wp.linked_track_id]
-                        ckey_tid = str(wp.linked_track_id)
                     else:
                         link_desc = "(not linked to a hand)"
                         tid_list = []
-                        ckey_tid = "unlinked"
                     expl = {
                         "rule": "weapon_held",
                         "model": wp.source_model,
                         "weapon_class": wp.class_name,
+                        "weapon_object_id": wp.object_id,
+                        "weapon_object_key": wp.object_key,
                         "group": wp.group_type,
                         "length_class": wp.length_class,
                         "confidence": wp.confidence,
+                        "class_scores": wp.class_scores,
+                        "review_required": wp.review_required,
                         "linked_track_id": wp.linked_track_id,
                         "linked_hand": wp.linked_hand,
                         "hits": f"{wp.consecutive_hits}/{wp.window_size}",
-                        "reason": f"Detected {wp.class_name} ({wp.group_type}, {wp.length_class}) {link_desc} in {wp.consecutive_hits}/{wp.window_size} frames.",
+                        "reason": (
+                            f"Unidentified weapon requires human review {link_desc}."
+                            if wp.review_required
+                            else f"Detected {wp.class_name} ({wp.group_type}, {wp.length_class}) {link_desc} in {wp.consecutive_hits}/{wp.window_size} frames."
+                        ),
                     }
                     events.append({
                         "camera_id": camera_id,
                         "zone_id": None,
                         "event_type": "weapon_held",
-                        "label": f"Possible Weapon ({wp.class_name})",
+                        "label": label,
                         "severity": sev,
                         "confidence": wp.confidence,
                         "track_ids": tid_list,
                         "is_uncertain": True,
                         "explanation": expl,
-                        "summary_text": build_summary_text(f"Possible Weapon ({wp.class_name})", camera_name, None, sev, expl, True),
-                        "cooldown_key": f"weapon:{camera_id}:{wp.class_name}:{ckey_tid}",
+                        "summary_text": build_summary_text(label, camera_name, None, sev, expl, True),
+                        "cooldown_key": f"weapon:{camera_id}:{wp.object_key or wp.object_id or 'untracked'}",
                         "timestamp": timestamp,
                     })
 

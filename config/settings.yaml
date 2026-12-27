@@ -54,7 +54,7 @@ models:
     enabled: true
   weapons:
     provider: yolo_weapon_custom
-    path: ml/models/weapons.pt
+    path: ml/models/weapons_retrained.pt
     coco_proxy_enabled: true
     confidence: 0.3
     imgsz: 640
@@ -64,6 +64,7 @@ models:
     hand_crop_max_area_ratio: 0.65
     frames_required: 5
     window_frames: 10
+    ambiguity_margin: 0.15
     hand_link_radius_ratio: 0.35
     require_hand_link: false
     override_coco_classes:
@@ -72,10 +73,13 @@ models:
     override_min_confidence: 0.45
     override_iou_threshold: 0.35
     per_class_thresholds:
-      gun: 0.267
-      knife: 0.2
+      handgun: 0.496
+      long_gun: 0.474
+      knife: 0.516
       scissors: 0.2
-      bat: 0.2
+      bat: 0.331
+      stick_rod: 0.3
+      axe: 0.539
   actions:
     provider: pose_weapon_gru
     model_path: ml/models/action_model.pt

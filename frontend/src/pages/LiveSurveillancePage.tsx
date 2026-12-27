@@ -29,9 +29,22 @@ interface LiveState {
     class_name: string;
     group_type: string;
     length_class: string;
+    object_id: number | null;
+    confidence: number;
     consecutive_hits: number;
     window_size: number;
     source_model: string;
+    class_scores: Record<string, number>;
+    review_required: boolean;
+  }>;
+  raw_weapon_candidates?: Array<{
+    bbox: number[];
+    class_name: string;
+    canonical_class: string;
+    confidence: number;
+    source: string;
+    model: string;
+    object_id: number | null;
   }>;
 }
 
@@ -52,10 +65,22 @@ interface PhotoAnalysisResult {
     group_type: string;
     length_class: string;
     confidence: number;
+    object_id: number | null;
     linked_track_id: number | null;
     linked_hand: string | null;
     source_model: string;
+    class_scores: Record<string, number>;
+    review_required: boolean;
     severity: string;
+  }>;
+  raw_weapon_candidates: Array<{
+    bbox: number[];
+    class_name: string;
+    canonical_class: string;
+    confidence: number;
+    source: string;
+    model: string;
+    object_id: number | null;
   }>;
 }
 
@@ -336,7 +361,8 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                           <SeverityBadge value={w.severity} />
                         </div>
                         <div className="text-[12px] text-muted">
-                          {(w.confidence * 100).toFixed(1)}% · {w.linked_track_id !== null ? `holder #${w.linked_track_id} (${w.linked_hand || 'hand'})` : 'unlinked'} · {w.source_model}
+                          {(w.confidence * 100).toFixed(1)}% · object #{w.object_id ?? '—'} · {w.linked_track_id !== null ? `holder #${w.linked_track_id} (${w.linked_hand || 'hand'})` : 'unlinked'} · {w.source_model}
+                          {w.review_required && ' · review required'}
                         </div>
                       </div>
                     ))}
@@ -359,6 +385,18 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                   </div>
                 )}
               </div>
+              <details className="border border-line rounded-lg p-2.5">
+                <summary className="cursor-pointer text-[12.5px] font-medium text-ink">
+                  Raw weapon boxes ({photoResult.raw_weapon_candidates.length})
+                </summary>
+                <div className="mt-2 space-y-1">
+                  {photoResult.raw_weapon_candidates.map((candidate, i) => (
+                    <div key={i} className="text-[11.5px] text-muted">
+                      {candidate.class_name} → {candidate.canonical_class} · {(candidate.confidence * 100).toFixed(1)}% · {candidate.source} · object #{candidate.object_id ?? '—'} · box [{candidate.bbox.map((v) => Math.round(v)).join(', ')}]
+                    </div>
+                  ))}
+                </div>
+              </details>
             </div>
           </div>
         </Card>
@@ -560,6 +598,32 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                   ))}
                 </div>
               )}
+              {liveState?.weapons && liveState.weapons.length > 0 && (
+                <div className="mt-3 space-y-1.5">
+                  {liveState.weapons.map((w, index) => (
+                    <div key={`${w.object_id}-${index}`} className="text-[12.5px] text-ink">
+                      <span className="font-medium">Weapon object #{w.object_id ?? '—'}: {w.class_name}</span>
+                      <span className="text-muted"> · {(w.confidence * 100).toFixed(1)}% · {w.consecutive_hits}/{w.window_size} frames</span>
+                      {w.review_required && <Badge tone="neutral">Review</Badge>}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <details className="mt-3 border-t border-line pt-2">
+                <summary className="cursor-pointer text-[12.5px] font-medium text-muted">
+                  Raw weapon boxes ({liveState?.raw_weapon_candidates?.length || 0})
+                </summary>
+                <div className="mt-2 space-y-1">
+                  {(liveState?.raw_weapon_candidates || []).map((candidate, index) => (
+                    <div key={index} className="text-[11.5px] text-muted">
+                      {candidate.class_name} → {candidate.canonical_class} · {(candidate.confidence * 100).toFixed(1)}% · {candidate.source} · object #{candidate.object_id ?? '—'} · box [{candidate.bbox.map((v) => Math.round(v)).join(', ')}]
+                    </div>
+                  ))}
+                  {!liveState?.raw_weapon_candidates?.length && (
+                    <p className="text-[11.5px] text-muted">No weapon boxes in this frame.</p>
+                  )}
+                </div>
+              </details>
             </Card>
         </div>
       )}

@@ -1,0 +1,1396 @@
+{
+  "evaluation": {
+    "device": "mps",
+    "heldout_confidence_threshold": 0.25,
+    "heldout_iou_threshold": 0.5,
+    "video_ground_truth": "unlabelled; video results are detection/object-count diagnostics, not accuracy metrics"
+  },
+  "heldout_images": {
+    "before": {
+      "model": "ml/models/weapons.pt",
+      "dataset": "Dataset/weapons_retrain_clean/data.yaml",
+      "split": "test",
+      "images": 942,
+      "confidence_threshold": 0.25,
+      "iou_threshold": 0.5,
+      "class_labels": [
+        "axe",
+        "bat",
+        "handgun",
+        "knife",
+        "long_gun",
+        "scissors",
+        "stick_rod",
+        "background"
+      ],
+      "confusion_matrix_true_rows_predicted_columns": [
+        [
+          0,
+          0,
+          0,
+          3,
+          0,
+          0,
+          0,
+          33
+        ],
+        [
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          186
+        ],
+        [
+          0,
+          0,
+          31,
+          11,
+          0,
+          0,
+          0,
+          190
+        ],
+        [
+          0,
+          0,
+          2,
+          31,
+          0,
+          0,
+          0,
+          170
+        ],
+        [
+          0,
+          0,
+          29,
+          9,
+          0,
+          0,
+          0,
+          315
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          8
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          65,
+          25,
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "gun_knife_confusion": {
+        "handgun_predicted_as_knife": 11,
+        "knife_predicted_as_handgun": 2
+      },
+      "macro_classes": [
+        "axe",
+        "bat",
+        "handgun",
+        "knife",
+        "long_gun",
+        "scissors"
+      ],
+      "macro": {
+        "precision": 0.1053,
+        "recall": 0.0477,
+        "f1": 0.0653
+      },
+      "per_class": {
+        "axe": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 36,
+          "ground_truth_instances": 36,
+          "predicted_instances": 0
+        },
+        "bat": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 187,
+          "ground_truth_instances": 187,
+          "predicted_instances": 0
+        },
+        "handgun": {
+          "precision": 0.2441,
+          "recall": 0.1336,
+          "f1": 0.1727,
+          "true_positives": 31,
+          "false_positives": 96,
+          "false_negatives": 201,
+          "ground_truth_instances": 232,
+          "predicted_instances": 127
+        },
+        "knife": {
+          "precision": 0.3875,
+          "recall": 0.1527,
+          "f1": 0.2191,
+          "true_positives": 31,
+          "false_positives": 49,
+          "false_negatives": 172,
+          "ground_truth_instances": 203,
+          "predicted_instances": 80
+        },
+        "long_gun": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 353,
+          "ground_truth_instances": 353,
+          "predicted_instances": 0
+        },
+        "scissors": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 8,
+          "ground_truth_instances": 8,
+          "predicted_instances": 0
+        },
+        "stick_rod": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "ground_truth_instances": 0,
+          "predicted_instances": 0
+        }
+      }
+    },
+    "after": {
+      "model": "ml/models/weapons_retrained.pt",
+      "dataset": "Dataset/weapons_retrain_clean/data.yaml",
+      "split": "test",
+      "images": 942,
+      "confidence_threshold": 0.25,
+      "iou_threshold": 0.5,
+      "class_labels": [
+        "axe",
+        "bat",
+        "handgun",
+        "knife",
+        "long_gun",
+        "scissors",
+        "stick_rod",
+        "background"
+      ],
+      "confusion_matrix_true_rows_predicted_columns": [
+        [
+          29,
+          0,
+          0,
+          4,
+          1,
+          0,
+          0,
+          2
+        ],
+        [
+          0,
+          130,
+          0,
+          1,
+          0,
+          0,
+          0,
+          56
+        ],
+        [
+          0,
+          0,
+          181,
+          0,
+          7,
+          0,
+          0,
+          44
+        ],
+        [
+          3,
+          0,
+          1,
+          119,
+          0,
+          0,
+          0,
+          80
+        ],
+        [
+          0,
+          1,
+          9,
+          3,
+          274,
+          0,
+          0,
+          66
+        ],
+        [
+          0,
+          0,
+          1,
+          2,
+          0,
+          0,
+          0,
+          5
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          5,
+          46,
+          42,
+          43,
+          54,
+          0,
+          0,
+          0
+        ]
+      ],
+      "gun_knife_confusion": {
+        "handgun_predicted_as_knife": 0,
+        "knife_predicted_as_handgun": 1
+      },
+      "macro_classes": [
+        "axe",
+        "bat",
+        "handgun",
+        "knife",
+        "long_gun",
+        "scissors"
+      ],
+      "macro": {
+        "precision": 0.6332,
+        "recall": 0.6072,
+        "f1": 0.6193
+      },
+      "per_class": {
+        "axe": {
+          "precision": 0.7838,
+          "recall": 0.8056,
+          "f1": 0.7945,
+          "true_positives": 29,
+          "false_positives": 8,
+          "false_negatives": 7,
+          "ground_truth_instances": 36,
+          "predicted_instances": 37
+        },
+        "bat": {
+          "precision": 0.7345,
+          "recall": 0.6952,
+          "f1": 0.7143,
+          "true_positives": 130,
+          "false_positives": 47,
+          "false_negatives": 57,
+          "ground_truth_instances": 187,
+          "predicted_instances": 177
+        },
+        "handgun": {
+          "precision": 0.7735,
+          "recall": 0.7802,
+          "f1": 0.7768,
+          "true_positives": 181,
+          "false_positives": 53,
+          "false_negatives": 51,
+          "ground_truth_instances": 232,
+          "predicted_instances": 234
+        },
+        "knife": {
+          "precision": 0.6919,
+          "recall": 0.5862,
+          "f1": 0.6347,
+          "true_positives": 119,
+          "false_positives": 53,
+          "false_negatives": 84,
+          "ground_truth_instances": 203,
+          "predicted_instances": 172
+        },
+        "long_gun": {
+          "precision": 0.8155,
+          "recall": 0.7762,
+          "f1": 0.7954,
+          "true_positives": 274,
+          "false_positives": 62,
+          "false_negatives": 79,
+          "ground_truth_instances": 353,
+          "predicted_instances": 336
+        },
+        "scissors": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 8,
+          "ground_truth_instances": 8,
+          "predicted_instances": 0
+        },
+        "stick_rod": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "ground_truth_instances": 0,
+          "predicted_instances": 0
+        }
+      }
+    }
+  },
+  "video": {
+    "before": {
+      "video": "data/uploads/f6fdd96ee5d94ae595b9d962c9d5be84.mp4",
+      "fps": 30.0,
+      "frame_width_px": 720,
+      "frame_height_px": 1280,
+      "total_frames": 469,
+      "duration_s": 15.633,
+      "frames_processed": 469,
+      "model": "ml/models/weapons.pt",
+      "per_class_thresholds": {
+        "handgun": 0.267,
+        "knife": 0.2,
+        "scissors": 0.2,
+        "bat": 0.2
+      },
+      "legacy_class_aware": {
+        "candidate_frames_by_class": {
+          "handgun": 12,
+          "knife": 4
+        },
+        "alert_keys_by_holder_and_class": []
+      },
+      "object_level": {
+        "raw_candidates_by_source": {
+          "full_frame": 2,
+          "hand_crop": 14
+        },
+        "candidate_frames_by_winner": {
+          "handgun": 12,
+          "knife": 4
+        },
+        "unique_weapon_object_ids": 10,
+        "alertable_object_ids": [],
+        "labels_seen_per_object": {
+          "1": [
+            "handgun"
+          ],
+          "2": [
+            "handgun"
+          ],
+          "3": [
+            "knife"
+          ],
+          "4": [
+            "handgun"
+          ],
+          "5": [
+            "handgun"
+          ],
+          "6": [
+            "knife"
+          ],
+          "7": [
+            "handgun"
+          ],
+          "8": [
+            "knife"
+          ],
+          "9": [
+            "handgun"
+          ],
+          "10": [
+            "knife"
+          ]
+        },
+        "latest_vote_scores_per_object": {
+          "1": {
+            "handgun": 0.3767
+          },
+          "2": {
+            "handgun": 0.431
+          },
+          "3": {
+            "knife": 0.2176
+          },
+          "4": {
+            "handgun": 0.7454
+          },
+          "5": {
+            "handgun": 1.523
+          },
+          "6": {
+            "knife": 0.2884
+          },
+          "7": {
+            "handgun": 0.2869
+          },
+          "8": {
+            "knife": 0.2368
+          },
+          "9": {
+            "handgun": 0.3142
+          },
+          "10": {
+            "knife": 0.2272
+          }
+        }
+      },
+      "raw_candidates": [
+        {
+          "frame": 46,
+          "time_s": 1.533,
+          "bbox": [
+            213.1,
+            617.5,
+            267.2,
+            692.6
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.3767,
+          "source": "full_frame",
+          "model": "custom",
+          "object_id": 1
+        },
+        {
+          "frame": 47,
+          "time_s": 1.567,
+          "bbox": [
+            89.1,
+            961.2,
+            123.4,
+            1008.9
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.431,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 2
+        },
+        {
+          "frame": 62,
+          "time_s": 2.067,
+          "bbox": [
+            618.9,
+            882.3,
+            681.6,
+            900.4
+          ],
+          "class_name": "knife",
+          "canonical_class": "knife",
+          "confidence": 0.2176,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 3
+        },
+        {
+          "frame": 74,
+          "time_s": 2.467,
+          "bbox": [
+            208.3,
+            1037.5,
+            233.4,
+            1068.4
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.3459,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 4
+        },
+        {
+          "frame": 76,
+          "time_s": 2.533,
+          "bbox": [
+            168.9,
+            989.4,
+            223.0,
+            1054.1
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.3995,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 4
+        },
+        {
+          "frame": 145,
+          "time_s": 4.833,
+          "bbox": [
+            483.6,
+            855.3,
+            506.8,
+            893.3
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.4902,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 146,
+          "time_s": 4.867,
+          "bbox": [
+            481.3,
+            859.1,
+            504.0,
+            898.6
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.4339,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 147,
+          "time_s": 4.9,
+          "bbox": [
+            478.6,
+            865.6,
+            502.0,
+            905.8
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.2879,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 148,
+          "time_s": 4.933,
+          "bbox": [
+            477.3,
+            872.6,
+            502.3,
+            916.0
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.3111,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 205,
+          "time_s": 6.833,
+          "bbox": [
+            153.1,
+            909.7,
+            200.1,
+            993.9
+          ],
+          "class_name": "knife",
+          "canonical_class": "knife",
+          "confidence": 0.2884,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 6
+        },
+        {
+          "frame": 215,
+          "time_s": 7.167,
+          "bbox": [
+            268.0,
+            643.7,
+            688.0,
+            906.0
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.2869,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 7
+        },
+        {
+          "frame": 227,
+          "time_s": 7.567,
+          "bbox": [
+            150.2,
+            1004.2,
+            189.6,
+            1031.8
+          ],
+          "class_name": "knife",
+          "canonical_class": "knife",
+          "confidence": 0.2368,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 8
+        },
+        {
+          "frame": 258,
+          "time_s": 8.6,
+          "bbox": [
+            272.0,
+            680.4,
+            697.2,
+            949.8
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.3691,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 9
+        },
+        {
+          "frame": 259,
+          "time_s": 8.633,
+          "bbox": [
+            273.0,
+            679.4,
+            705.0,
+            957.2
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.4404,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 9
+        },
+        {
+          "frame": 269,
+          "time_s": 8.967,
+          "bbox": [
+            265.0,
+            687.8,
+            691.0,
+            954.6
+          ],
+          "class_name": "gun",
+          "canonical_class": "handgun",
+          "confidence": 0.3142,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 9
+        },
+        {
+          "frame": 321,
+          "time_s": 10.7,
+          "bbox": [
+            644.8,
+            880.1,
+            718.6,
+            956.3
+          ],
+          "class_name": "knife",
+          "canonical_class": "knife",
+          "confidence": 0.2272,
+          "source": "full_frame",
+          "model": "custom",
+          "object_id": 10
+        }
+      ]
+    },
+    "after": {
+      "video": "data/uploads/f6fdd96ee5d94ae595b9d962c9d5be84.mp4",
+      "fps": 30.0,
+      "frame_width_px": 720,
+      "frame_height_px": 1280,
+      "total_frames": 469,
+      "duration_s": 15.633,
+      "frames_processed": 469,
+      "model": "ml/models/weapons_retrained.pt",
+      "per_class_thresholds": {
+        "handgun": 0.496,
+        "long_gun": 0.474,
+        "knife": 0.516,
+        "scissors": 0.2,
+        "bat": 0.331,
+        "axe": 0.539
+      },
+      "legacy_class_aware": {
+        "candidate_frames_by_class": {
+          "handgun": 29,
+          "knife": 3
+        },
+        "alert_keys_by_holder_and_class": [
+          {
+            "holder_track_id": 2,
+            "class_name": "handgun"
+          }
+        ]
+      },
+      "object_level": {
+        "raw_candidates_by_source": {
+          "full_frame": 5,
+          "hand_crop": 27
+        },
+        "candidate_frames_by_winner": {
+          "handgun": 29,
+          "knife": 3
+        },
+        "unique_weapon_object_ids": 10,
+        "alertable_object_ids": [
+          5
+        ],
+        "labels_seen_per_object": {
+          "1": [
+            "handgun"
+          ],
+          "2": [
+            "handgun"
+          ],
+          "3": [
+            "handgun"
+          ],
+          "4": [
+            "handgun"
+          ],
+          "5": [
+            "handgun"
+          ],
+          "6": [
+            "knife"
+          ],
+          "7": [
+            "handgun"
+          ],
+          "8": [
+            "handgun"
+          ],
+          "9": [
+            "knife"
+          ],
+          "10": [
+            "knife"
+          ]
+        },
+        "latest_vote_scores_per_object": {
+          "1": {
+            "handgun": 1.1798
+          },
+          "2": {
+            "handgun": 0.5583
+          },
+          "3": {
+            "handgun": 0.4985
+          },
+          "4": {
+            "handgun": 0.5505
+          },
+          "5": {
+            "handgun": 1.917
+          },
+          "6": {
+            "knife": 0.6959
+          },
+          "7": {
+            "handgun": 1.774
+          },
+          "8": {
+            "handgun": 1.6888
+          },
+          "9": {
+            "knife": 0.6204
+          },
+          "10": {
+            "knife": 0.6575
+          }
+        }
+      },
+      "raw_candidates": [
+        {
+          "frame": 20,
+          "time_s": 0.667,
+          "bbox": [
+            85.6,
+            335.2,
+            411.1,
+            738.6
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5422,
+          "source": "full_frame",
+          "model": "custom",
+          "object_id": 1
+        },
+        {
+          "frame": 21,
+          "time_s": 0.7,
+          "bbox": [
+            84.2,
+            334.8,
+            414.4,
+            734.5
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6376,
+          "source": "full_frame",
+          "model": "custom",
+          "object_id": 1
+        },
+        {
+          "frame": 81,
+          "time_s": 2.7,
+          "bbox": [
+            91.5,
+            330.2,
+            401.3,
+            759.6
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5583,
+          "source": "full_frame",
+          "model": "custom",
+          "object_id": 2
+        },
+        {
+          "frame": 100,
+          "time_s": 3.333,
+          "bbox": [
+            83.7,
+            388.6,
+            441.9,
+            871.2
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.4985,
+          "source": "full_frame",
+          "model": "custom",
+          "object_id": 3
+        },
+        {
+          "frame": 122,
+          "time_s": 4.067,
+          "bbox": [
+            23.9,
+            264.8,
+            380.1,
+            711.2
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5505,
+          "source": "full_frame",
+          "model": "custom",
+          "object_id": 4
+        },
+        {
+          "frame": 206,
+          "time_s": 6.867,
+          "bbox": [
+            483.8,
+            747.7,
+            677.7,
+            1016.6
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.53,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 210,
+          "time_s": 7.0,
+          "bbox": [
+            491.8,
+            749.8,
+            619.2,
+            912.4
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5425,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 213,
+          "time_s": 7.1,
+          "bbox": [
+            493.3,
+            758.0,
+            665.1,
+            979.2
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.578,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 215,
+          "time_s": 7.167,
+          "bbox": [
+            497.1,
+            761.5,
+            622.5,
+            906.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5386,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 216,
+          "time_s": 7.2,
+          "bbox": [
+            476.0,
+            761.8,
+            634.9,
+            963.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6706,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 221,
+          "time_s": 7.367,
+          "bbox": [
+            449.8,
+            734.9,
+            656.6,
+            962.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5791,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 222,
+          "time_s": 7.4,
+          "bbox": [
+            450.9,
+            736.8,
+            651.7,
+            972.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5822,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 226,
+          "time_s": 7.533,
+          "bbox": [
+            481.4,
+            747.3,
+            644.9,
+            983.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6366,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 227,
+          "time_s": 7.567,
+          "bbox": [
+            482.3,
+            751.1,
+            642.1,
+            993.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5795,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 228,
+          "time_s": 7.6,
+          "bbox": [
+            489.8,
+            751.8,
+            638.2,
+            992.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.658,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 228,
+          "time_s": 7.6,
+          "bbox": [
+            152.9,
+            999.6,
+            199.9,
+            1030.0
+          ],
+          "class_name": "knife",
+          "canonical_class": "knife",
+          "confidence": 0.6959,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 6
+        },
+        {
+          "frame": 230,
+          "time_s": 7.667,
+          "bbox": [
+            482.7,
+            751.1,
+            644.4,
+            995.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6091,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 231,
+          "time_s": 7.7,
+          "bbox": [
+            481.4,
+            750.7,
+            642.6,
+            993.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6265,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 232,
+          "time_s": 7.733,
+          "bbox": [
+            484.6,
+            747.8,
+            639.6,
+            990.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5585,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 240,
+          "time_s": 8.0,
+          "bbox": [
+            464.6,
+            736.7,
+            650.1,
+            987.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.688,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 242,
+          "time_s": 8.067,
+          "bbox": [
+            459.6,
+            733.9,
+            650.9,
+            985.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6264,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 244,
+          "time_s": 8.133,
+          "bbox": [
+            454.2,
+            738.0,
+            664.8,
+            994.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6485,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 250,
+          "time_s": 8.333,
+          "bbox": [
+            450.1,
+            733.6,
+            668.5,
+            1002.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6421,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 5
+        },
+        {
+          "frame": 263,
+          "time_s": 8.767,
+          "bbox": [
+            447.8,
+            730.7,
+            641.2,
+            971.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6809,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 7
+        },
+        {
+          "frame": 266,
+          "time_s": 8.867,
+          "bbox": [
+            448.7,
+            731.2,
+            644.3,
+            969.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5335,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 7
+        },
+        {
+          "frame": 271,
+          "time_s": 9.033,
+          "bbox": [
+            462.8,
+            737.6,
+            656.9,
+            985.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5597,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 7
+        },
+        {
+          "frame": 289,
+          "time_s": 9.633,
+          "bbox": [
+            479.7,
+            777.3,
+            641.4,
+            1021.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5521,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 8
+        },
+        {
+          "frame": 297,
+          "time_s": 9.9,
+          "bbox": [
+            502.1,
+            837.3,
+            634.5,
+            1010.2
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5382,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 8
+        },
+        {
+          "frame": 300,
+          "time_s": 10.0,
+          "bbox": [
+            510.5,
+            834.4,
+            635.0,
+            977.0
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.5255,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 8
+        },
+        {
+          "frame": 304,
+          "time_s": 10.133,
+          "bbox": [
+            503.6,
+            778.2,
+            651.0,
+            1012.9
+          ],
+          "class_name": "handgun",
+          "canonical_class": "handgun",
+          "confidence": 0.6251,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 8
+        },
+        {
+          "frame": 319,
+          "time_s": 10.633,
+          "bbox": [
+            404.5,
+            707.7,
+            709.6,
+            966.8
+          ],
+          "class_name": "knife",
+          "canonical_class": "knife",
+          "confidence": 0.6204,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 9
+        },
+        {
+          "frame": 334,
+          "time_s": 11.133,
+          "bbox": [
+            94.6,
+            931.1,
+            151.8,
+            978.7
+          ],
+          "class_name": "knife",
+          "canonical_class": "knife",
+          "confidence": 0.6575,
+          "source": "hand_crop",
+          "model": "custom_hand_crop",
+          "object_id": 10
+        }
+      ]
+    }
+  },
+  "comparison": {
+    "heldout_macro_f1": {
+      "before": 0.0653,
+      "after": 0.6193,
+      "delta": 0.554
+    },
+    "gun_knife_confusion": {
+      "before": {
+        "handgun_predicted_as_knife": 11,
+        "knife_predicted_as_handgun": 2
+      },
+      "after": {
+        "handgun_predicted_as_knife": 0,
+        "knife_predicted_as_handgun": 1
+      }
+    },
+    "video_object_diagnostics": {
+      "before_unique_weapon_objects": 10,
+      "after_unique_weapon_objects": 10,
+      "before_alertable_objects": 0,
+      "after_alertable_objects": 1,
+      "before_raw_candidates": 16,
+      "after_raw_candidates": 32,
+      "before_legacy_class_alert_keys": 0,
+      "after_legacy_class_alert_keys": 1
+    }
+  }
+}

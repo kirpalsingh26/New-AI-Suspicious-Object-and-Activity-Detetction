@@ -227,14 +227,18 @@ class CameraPipeline:
                     "group_type": w.group_type,
                     "length_class": w.length_class,
                     "confidence": w.confidence,
+                    "object_id": w.object_id,
                     "linked_track_id": w.linked_track_id,
                     "linked_hand": w.linked_hand,
                     "source_model": w.source_model,
                     "consecutive_hits": w.consecutive_hits,
                     "window_size": w.window_size,
+                    "class_scores": w.class_scores,
+                    "review_required": w.review_required,
                 }
                 for w in a.weapons
             ],
+            "raw_weapon_candidates": a.raw_weapon_candidates,
             "events": a.events,
         }
 
@@ -294,6 +298,7 @@ class CameraPipeline:
             if pkt.seek_epoch != self._last_seek_epoch:
                 self._last_seek_epoch = pkt.seek_epoch
                 self.tracker = ByteTrackTracker()
+                self.shared.weapons.reset_camera(self.camera_id)
 
             # Pipeline order: detect -> track -> pose -> hands/face -> weapon link -> override cell phone -> action -> anomaly -> rules -> alerts
             active_detector = self.shared.aerial_detector if self.detector_mode == "aerial" else self.shared.detector
@@ -301,13 +306,21 @@ class CameraPipeline:
             tracks = self.tracker.update(frame, detections, pkt.timestamp)
             if self.detector_mode == "aerial":
                 weapons = []
+                raw_weapon_candidates = []
                 action_events = []
                 anomaly_score = None
             else:
                 self.shared.pose.estimate(frame, tracks)
                 self.shared.hands.analyze(frame, tracks, detections)
                 self.shared.face.analyze(frame, tracks)
-                weapons = self.shared.weapons.detect(frame, detections, tracks)
+                raw_weapon_candidates = []
+                weapons = self.shared.weapons.detect(
+                    frame,
+                    detections,
+                    tracks,
+                    camera_id=self.camera_id,
+                    raw_out=raw_weapon_candidates,
+                )
                 # Override misclassified COCO "cell phone"/"remote" overlapping a confident weapon on the same object
                 detections, tracks = suppress_conflicting_coco_detections(detections, tracks, weapons)
                 action_events = self.shared.actions.evaluate(self.camera_id, tracks, pkt.timestamp, weapons=weapons)
@@ -363,16 +376,18 @@ class CameraPipeline:
                 self.seen_track_ids.add(tr.track_id)
                 self.seen_object_classes.add(tr.class_name)
             for wp in weapons:
-                wkey = f"{wp.class_name} ({wp.group_type})"
+                wkey = f"object:{wp.object_id}" if wp.object_id is not None else f"untracked:{wp.linked_track_id}"
                 self.seen_weapons.add(wkey)
                 prev = self.seen_weapon_stats.get(wkey)
-                if prev is None or float(wp.confidence) > float(prev["confidence"]):
-                    self.seen_weapon_stats[wkey] = {
-                        "class_name": wp.class_name,
-                        "group_type": wp.group_type,
-                        "confidence": round(float(wp.confidence), 3),
-                        "holder_id": wp.linked_track_id,
-                    }
+                self.seen_weapon_stats[wkey] = {
+                    "object_id": wp.object_id,
+                    "object_key": wp.object_key,
+                    "class_name": wp.class_name,
+                    "group_type": wp.group_type,
+                    "confidence": round(max(float(wp.confidence), float(prev["confidence"]) if prev else 0.0), 3),
+                    "holder_id": wp.linked_track_id,
+                    "review_required": wp.review_required,
+                }
 
             # Stamp media timestamp on events so reports can seek straight to each moment
             if pkt.media_time_s is not None:
@@ -402,6 +417,7 @@ class CameraPipeline:
                 detections=detections,
                 tracks=tracks,
                 weapons=weapons,
+                raw_weapon_candidates=raw_weapon_candidates,
                 crowd_count=len(persons),
                 mean_speed=mean_speed,
                 anomaly_score=anomaly_score,
@@ -586,6 +602,7 @@ class PipelineManager:
             existing = self.pipelines.get(camera_id)
             if existing:
                 existing.stop()
+                self.weapons.reset_camera(camera_id)
             p = CameraPipeline(camera_id, name, source_type, source_uri, self, detector_mode=detector_mode)
             self.pipelines[camera_id] = p
             p.start()
@@ -595,11 +612,13 @@ class PipelineManager:
             existing = self.pipelines.pop(camera_id, None)
             if existing:
                 existing.stop()
+            self.weapons.reset_camera(camera_id)
 
     def stop_all(self) -> None:
         with self._lock:
             for p in list(self.pipelines.values()):
                 p.stop()
+                self.weapons.reset_camera(p.camera_id)
             self.pipelines.clear()
 
     def refresh_zones(self, camera_id: int) -> None:

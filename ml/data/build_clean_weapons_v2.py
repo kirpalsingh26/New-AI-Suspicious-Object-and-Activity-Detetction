@@ -1,4 +1,4 @@
-"""Build leak-free, deduplicated, verified YOLO weapon dataset from CC BY 4.0 sources.
+"""Build leak-free, deduplicated, verified canonical weapon labels from CC BY 4.0 sources.
 
 Sources:
   - Dataset/weapons_raw/haris_curated (CC BY 4.0): gun (handgun+rifle combined), knife, + UCF-Crime hard negatives
@@ -8,16 +8,8 @@ Sources:
 Note: Subh775/WeaponDetection is intentionally EXCLUDED after visual QA revealed
 corrupted/shifted bounding-box metadata (5,216 out-of-bounds boxes + boxes on empty background).
 
-Honest 4-class schema (no fabricated separation of handgun vs long_gun):
-  0: gun        (firearm, critical severity; overrides COCO 'cell phone' / 'remote')
-  1: knife      (sharp, high severity)
-  2: scissors   (sharp, high severity)
-  3: bat        (blunt, high severity)
-
-Missing classes with zero licensed data yet (flagged in docs/DATASETS.md):
-  - separate handgun vs long_gun labels
-  - stick_rod
-  - axe
+Source labels are normalized to the shared seven-class runtime taxonomy. A generic
+`gun` source label is mapped to `handgun` as requested; it is not relabeled as a rifle.
 """
 from __future__ import annotations
 
@@ -36,14 +28,26 @@ ROOT = Path(__file__).resolve().parents[2]
 RAW = ROOT / "Dataset" / "weapons_raw"
 OUT = ROOT / "Dataset" / "weapons_clean"
 
-CLASSES = ["gun", "knife", "scissors", "bat"]
+CLASSES = ["handgun", "long_gun", "knife", "scissors", "bat", "stick_rod", "axe"]
 C2ID = {c: i for i, c in enumerate(CLASSES)}
 MAP_NAME = {
-    "gun": "gun",
+    "gun": "handgun",
+    "pistol": "handgun",
+    "handgun": "handgun",
+    "rifle": "long_gun",
+    "shotgun": "long_gun",
+    "long gun": "long_gun",
+    "long_gun": "long_gun",
     "knife": "knife",
     "scissors": "scissors",
     "baseball bat": "bat",
     "bat": "bat",
+    "club": "bat",
+    "stick": "stick_rod",
+    "rod": "stick_rod",
+    "stick or rod": "stick_rod",
+    "stick_rod": "stick_rod",
+    "axe": "axe",
 }
 
 

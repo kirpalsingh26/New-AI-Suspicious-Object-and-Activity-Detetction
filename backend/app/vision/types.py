@@ -66,11 +66,15 @@ class WeaponCandidate:
     group_type: str  # firearm | sharp | blunt
     length_class: str  # short | long
     confidence: float
+    object_id: int | None = None
+    object_key: str | None = None
     linked_track_id: int | None = None
     linked_hand: str | None = None
     source_model: str = "coco_proxy"  # custom | coco_proxy
     consecutive_hits: int = 0
     window_size: int = 12
+    class_scores: dict[str, float] = field(default_factory=dict)
+    review_required: bool = False
 
 
 @dataclass
@@ -108,6 +112,7 @@ class FrameAnalysis:
     detections: list[Detection] = field(default_factory=list)
     tracks: list[TrackState] = field(default_factory=list)
     weapons: list[WeaponCandidate] = field(default_factory=list)
+    raw_weapon_candidates: list[dict[str, Any]] = field(default_factory=list)
     crowd_count: int = 0
     mean_speed: float = 0.0
     anomaly_score: float | None = None

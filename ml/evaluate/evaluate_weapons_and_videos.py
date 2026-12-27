@@ -27,7 +27,7 @@ def run_video(vp: Path, det, pose, hands, weap, act, max_frames: int | None = No
     limit = min(total, max_frames) if max_frames else total
     fps_vid = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
     tracker = ByteTrackTracker()
-    weap._hit_windows.clear()
+    weap.reset_camera(1, reset_ids=True)
 
     coco_counts: Counter[str] = Counter()
     weapon_counts: Counter[str] = Counter()
@@ -46,7 +46,7 @@ def run_video(vp: Path, det, pose, hands, weap, act, max_frames: int | None = No
         tracks = tracker.update(frame, dets, i / fps_vid)
         pose.estimate(frame, tracks)
         hands.analyze(frame, tracks, dets)
-        ws = weap.detect(frame, dets, tracks)
+        ws = weap.detect(frame, dets, tracks, camera_id=1)
         dets, tracks = suppress_conflicting_coco_detections(dets, tracks, ws)
         acts = act.evaluate(1, tracks, i / fps_vid, weapons=ws)
         action_hits += len(acts)
@@ -60,6 +60,7 @@ def run_video(vp: Path, det, pose, hands, weap, act, max_frames: int | None = No
                 weapon_alerts[w.class_name] += 1
     elapsed = time.perf_counter() - t0
     cap.release()
+    weap.reset_camera(1, reset_ids=True)
     return {
         "video": vp.name,
         "frames_processed": n,
