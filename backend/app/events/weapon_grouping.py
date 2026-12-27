@@ -246,7 +246,7 @@ class WeaponEpisodeTracker:
         max_gap_s: float = 5.0,
         iou_thresh: float = 0.15,
         containment_thresh: float = 0.45,
-        center_dist_thresh: float = 1.25,
+        center_dist_thresh: float = 1.6,
         close_margin_ratio: float = 0.25,
     ) -> None:
         self.max_gap_s = max_gap_s
@@ -267,8 +267,11 @@ class WeaponEpisodeTracker:
         timestamp: float,
         media_time_s: float | None,
     ) -> float:
-        if media_time_s is not None and ep.last_seen_s is not None:
-            return abs(float(media_time_s) - ep.last_seen_s)
+        if media_time_s is not None and ep.first_seen_s is not None and ep.last_seen_s is not None:
+            mt = float(media_time_s)
+            if ep.first_seen_s <= mt <= ep.last_seen_s:
+                return 0.0
+            return min(abs(mt - ep.first_seen_s), abs(mt - ep.last_seen_s))
         return abs(float(timestamp) - ep.last_seen_ts)
 
     def _spatial_score(

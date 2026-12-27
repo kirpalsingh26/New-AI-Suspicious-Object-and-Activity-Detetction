@@ -391,14 +391,18 @@ class CameraPipeline:
                     [float(len(persons)), float(mean_speed), float(max((p.speed_hps for p in persons), default=0.0)), float(len(weapons)), float(raised_cnt)],
                 )
 
-            # Group weapons by physical object (box overlap + time, 1-to-1 per frame)
-            episode_map = self.weapon_tracker.update(
-                weapons,
-                timestamp=pkt.timestamp,
-                media_time_s=pkt.media_time_s,
-                frame_index=pkt.frame_index,
-            )
-            physical_weapon_map = {id_wp: ep.to_dict() for id_wp, ep in episode_map.items()}
+            # Group weapons by physical object (box overlap + time, 1-to-1 per frame).
+            # Never append duplicate episodes on looped video replays.
+            if pkt.is_replay:
+                physical_weapon_map: dict[int, dict[str, Any]] = {}
+            else:
+                episode_map = self.weapon_tracker.update(
+                    weapons,
+                    timestamp=pkt.timestamp,
+                    media_time_s=pkt.media_time_s,
+                    frame_index=pkt.frame_index,
+                )
+                physical_weapon_map = {id_wp: ep.to_dict() for id_wp, ep in episode_map.items()}
 
             rule_events = self.shared.rules.evaluate(
                 camera_id=self.camera_id,
