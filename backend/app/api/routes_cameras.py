@@ -352,7 +352,7 @@ def camera_mjpeg_stream(
         raise HTTPException(status_code=404, detail="Camera pipeline not running")
 
     def gen():
-        while True:
+        while not p._stop.is_set() and pipeline_manager.pipelines.get(camera_id) is p:
             jpg = p.render_frame_jpeg(boxes, ids, skeleton, hands, zones, trails, blur_faces)
             if jpg:
                 yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
