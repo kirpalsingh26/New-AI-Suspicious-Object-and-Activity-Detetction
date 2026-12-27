@@ -264,7 +264,15 @@ class VideoSourceWorker:
 
         if not cap.isOpened():
             cap.release()
-            self.last_error = f"Failed to open source: {self.source_uri}"
+            if self.source_type == "webcam":
+                self.last_error = (
+                    f"Webcam index {self.source_uri} could not be opened. "
+                    "Check camera connection and macOS Camera permission."
+                )
+            elif self.source_type == "rtsp":
+                self.last_error = f"RTSP stream could not be opened: {self.source_uri}"
+            else:
+                self.last_error = f"Failed to open source: {self.source_uri}"
             return None
         return cap
 

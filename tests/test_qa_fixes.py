@@ -66,3 +66,18 @@ def test_register_sensor_marks_test_device_as_simulated():
                 db.commit()
         finally:
             db.close()
+
+
+def test_webcam_error_message_is_actionable(monkeypatch):
+    class _ClosedCap:
+        def isOpened(self):
+            return False
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr("app.vision.sources.capture.cv2.VideoCapture", lambda *a, **k: _ClosedCap())
+    worker = VideoSourceWorker(camera_id=1, source_type="webcam", source_uri="0")
+    assert worker._open_capture() is None
+    assert "Webcam index 0" in worker.last_error
+    assert "permission" in worker.last_error.lower()
