@@ -510,8 +510,8 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                       onChange={(e) => handleSwitchMode(selectedCam, e.target.value as 'cctv' | 'aerial')}
                       className="bg-page border border-line rounded-lg px-2.5 py-1 text-[13px] text-ink focus:outline-none focus:border-accent"
                     >
-                      <option value="cctv">Standard (CCTV / Webcam)</option>
-                      <option value="aerial">Aerial (drone)</option>
+                      <option value="cctv">Standard (CCTV)</option>
+                      <option value="aerial">Aerial</option>
                     </select>
                   )}
                 </div>
@@ -669,7 +669,7 @@ export function LiveSurveillancePage({ user }: { user: User }) {
               className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[13px] font-medium text-ink mb-1">Source type</label>
               <select
@@ -689,12 +689,12 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                 onChange={(e) => setNewDetectorMode(e.target.value as 'cctv' | 'aerial')}
                 className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
               >
-                <option value="cctv">Standard (CCTV / Webcam)</option>
-                <option value="aerial">Aerial (drone)</option>
+                <option value="cctv">Standard (CCTV)</option>
+                <option value="aerial">Aerial</option>
               </select>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[13px] font-medium text-ink mb-1">URI or index</label>
               <input

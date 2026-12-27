@@ -1,4 +1,5 @@
-import { ReactNode, useEffect } from 'react';
+import { ReactNode, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 export function Modal({
@@ -16,30 +17,86 @@ export function Modal({
   variant?: 'center' | 'drawer';
   children: ReactNode;
 }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+
+    previousFocusRef.current = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const focusableSelector =
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+    const frame = window.requestAnimationFrame(() => {
+      const firstFocusable = panelRef.current?.querySelector<HTMLElement>(focusableSelector);
+      (firstFocusable ?? panelRef.current)?.focus();
+    });
+
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab' || !panelRef.current) return;
+
+      const focusable = Array.from(
+        panelRef.current.querySelectorAll<HTMLElement>(focusableSelector),
+      ).filter((element) => !element.hasAttribute('hidden') && element.offsetParent !== null);
+
+      if (focusable.length === 0) {
+        event.preventDefault();
+        panelRef.current.focus();
+        return;
+      }
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
+
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = previousOverflow;
+      previousFocusRef.current?.focus();
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex bg-ink/25 backdrop-blur-[1px]"
+      className={
+        variant === 'drawer'
+          ? 'fixed inset-0 z-50 flex items-stretch justify-end bg-ink/25 backdrop-blur-[1px]'
+          : 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/25 backdrop-blur-[1px]'
+      }
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         className={
           variant === 'drawer'
             ? 'ml-auto h-full w-full max-w-xl bg-card border-l border-line panel-shadow flex flex-col'
-            : 'm-auto w-full max-w-lg mx-4 bg-card border border-line rounded-xl panel-shadow flex flex-col max-h-[90vh]'
+            : 'w-full max-w-lg max-h-[90vh] overflow-y-auto bg-card border border-line rounded-xl panel-shadow flex flex-col'
         }
         onClick={(e) => e.stopPropagation()}
       >
@@ -59,6 +116,7 @@ export function Modal({
         </div>
         <div className="p-6 overflow-y-auto flex-1">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
