@@ -44,6 +44,9 @@ def test_weapon_hand_crop_runs_and_maps_coords_with_nms():
             return [SimpleNamespace(boxes=_FakeBoxes([[10, 10, 50, 40]]), names={43: "knife"})]
 
     wd = WeaponDetector(proxy_yolo_model=_FakeProxy())
+    # Explicitly test proxy hand-crop path even when custom ml/models/weapons.pt exists
+    wd._model = None
+    wd.coco_proxy_enabled = True
     frame = np.zeros((480, 640, 3), dtype=np.uint8)
     person = TrackState(
         track_id=1,

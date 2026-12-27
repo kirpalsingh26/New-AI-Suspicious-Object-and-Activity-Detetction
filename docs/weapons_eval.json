@@ -1,0 +1,116 @@
+{
+  "base_model": "ml/models/yolo11s.pt",
+  "trained_classes": [
+    "gun",
+    "knife",
+    "scissors",
+    "bat"
+  ],
+  "untrained_classes": [
+    "handgun",
+    "long_gun",
+    "stick_rod",
+    "axe"
+  ],
+  "eval_split": "test",
+  "epochs": 25,
+  "imgsz": 640,
+  "batch": 16,
+  "device": "mps",
+  "training_seconds": 1389.2,
+  "seconds_per_epoch": 55.6,
+  "tuned_val_thresholds": {
+    "gun": 0.267,
+    "knife": 0.2,
+    "scissors": 0.2,
+    "bat": 0.2
+  },
+  "overall": {
+    "precision": 0.6106,
+    "recall": 0.2348,
+    "f1": 0.3392,
+    "mAP50": 0.2455,
+    "mAP50_95": 0.1356
+  },
+  "per_class": {
+    "gun": {
+      "precision": 0.4779,
+      "recall": 0.5441,
+      "f1": 0.5089,
+      "mAP50": 0.4955,
+      "mAP50_95": 0.2997,
+      "val_threshold": 0.267
+    },
+    "knife": {
+      "precision": 0.5381,
+      "recall": 0.3043,
+      "f1": 0.3887,
+      "mAP50": 0.3335,
+      "mAP50_95": 0.1668,
+      "val_threshold": 0.2
+    },
+    "scissors": {
+      "precision": 1.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "mAP50": 0.0118,
+      "mAP50_95": 0.0046,
+      "val_threshold": 0.2
+    },
+    "bat": {
+      "precision": 0.4263,
+      "recall": 0.0909,
+      "f1": 0.1499,
+      "mAP50": 0.1413,
+      "mAP50_95": 0.0713,
+      "val_threshold": 0.2
+    }
+  },
+  "confusion_matrix": {
+    "labels": [
+      "gun",
+      "knife",
+      "scissors",
+      "bat",
+      "background"
+    ],
+    "matrix": [
+      [
+        56,
+        3,
+        3,
+        0,
+        4076
+      ],
+      [
+        7,
+        81,
+        3,
+        2,
+        11365
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        374
+      ],
+      [
+        1,
+        4,
+        0,
+        6,
+        4419
+      ],
+      [
+        4,
+        46,
+        0,
+        3,
+        0
+      ]
+    ]
+  },
+  "weights_path": "ml/models/weapons.pt"
+}

@@ -61,6 +61,7 @@ models:
     hand_crop_enabled: true
     hand_crop_padding_ratio: 0.25
     hand_crop_imgsz: 416
+    hand_crop_max_area_ratio: 0.65
     frames_required: 5
     window_frames: 10
     hand_link_radius_ratio: 0.35
@@ -70,7 +71,11 @@ models:
     - remote
     override_min_confidence: 0.45
     override_iou_threshold: 0.35
-    per_class_thresholds: {}
+    per_class_thresholds:
+      gun: 0.267
+      knife: 0.2
+      scissors: 0.2
+      bat: 0.2
   actions:
     provider: pose_weapon_gru
     model_path: ml/models/action_model.pt

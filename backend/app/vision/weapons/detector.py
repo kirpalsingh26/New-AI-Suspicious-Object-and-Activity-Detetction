@@ -91,6 +91,7 @@ class WeaponDetector(BaseWeaponDetector):
         self.hand_crop_enabled = bool(cfg.get("hand_crop_enabled", True))
         self.hand_crop_padding_ratio = float(cfg.get("hand_crop_padding_ratio", 0.25))
         self.hand_crop_imgsz = int(cfg.get("hand_crop_imgsz", 416))
+        self.hand_crop_max_area_ratio = float(cfg.get("hand_crop_max_area_ratio", 0.65))
         self.window_frames = int(cfg.get("window_frames", 10))
         self.frames_required = int(cfg.get("frames_required", 5))
         self.hand_link_radius_ratio = float(cfg.get("hand_link_radius_ratio", 0.35))
@@ -215,6 +216,13 @@ class WeaponDetector(BaseWeaponDetector):
                 req_conf = self.per_class_thresholds.get(canonical.lower(), self.confidence)
                 if float(conf) < req_conf:
                     continue
+                # Guard against zoomed hand-crop hallucinating a whole torso/arm/vest as a weapon
+                if "hand_crop" in src_tag:
+                    ih, iw = image.shape[:2]
+                    crop_area = max(1.0, float(iw * ih))
+                    box_area = max(0.0, float(box[2] - box[0])) * max(0.0, float(box[3] - box[1]))
+                    if (box_area / crop_area) > self.hand_crop_max_area_ratio:
+                        continue
                 bbox = (float(box[0]) + ox, float(box[1]) + oy, float(box[2]) + ox, float(box[3]) + oy)
                 out.append((bbox, canonical, grp, length, float(conf), src_tag))
         return out

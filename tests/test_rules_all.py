@@ -113,6 +113,9 @@ def test_weapon_voting_and_severity():
 def test_weapon_detector_proxy_linking():
     import numpy as np
     wd = WeaponDetector()
+    # Explicitly test COCO proxy fallback path even when custom ml/models/weapons.pt exists
+    wd._model = None
+    wd.coco_proxy_enabled = True
     p = _person(1, bbox=(100, 100, 200, 340), hands=[
         HandResult(track_id=1, handedness="Right", landmarks=[(190, 190)], wrist_px=(190, 190), raised=False)
     ])
