@@ -89,6 +89,32 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+
+  .diagram-wire {
+    stroke-dasharray: 420;
+    stroke-dashoffset: 420;
+    animation: draw-hardware-wire 900ms ease-out forwards;
+  }
+
+  .active-block rect {
+    animation: hardware-block-pulse 900ms ease-in-out infinite alternate;
+    filter: drop-shadow(0 3px 8px rgba(63, 107, 79, 0.14));
+  }
+
+  @keyframes draw-hardware-wire {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes hardware-block-pulse {
+    from {
+      fill: #FFFFFF;
+    }
+    to {
+      fill: #F7FAF8;
+    }
+  }
 }
 
 ::-webkit-scrollbar {
