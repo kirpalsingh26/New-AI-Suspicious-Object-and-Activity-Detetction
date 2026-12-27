@@ -42,6 +42,7 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const [newType, setNewType] = useState<'webcam' | 'rtsp' | 'file'>('webcam');
   const [newUri, setNewUri] = useState('0');
   const [newZoneGroup, setNewZoneGroup] = useState('default');
+  const [newDetectorMode, setNewDetectorMode] = useState<'cctv' | 'aerial'>('cctv');
   const [uploading, setUploading] = useState(false);
 
   const [toggles, setToggles] = useState({
@@ -93,7 +94,14 @@ export function LiveSurveillancePage({ user }: { user: User }) {
     try {
       const cam = await apiFetch<Camera>('/api/cameras', {
         method: 'POST',
-        body: JSON.stringify({ name: newName, source_type: newType, source_uri: newUri, zone_group: newZoneGroup, enabled: true }),
+        body: JSON.stringify({
+          name: newName,
+          source_type: newType,
+          source_uri: newUri,
+          zone_group: newZoneGroup,
+          detector_mode: newDetectorMode,
+          enabled: true,
+        }),
       });
       setShowAdd(false);
       setNewName('');
@@ -123,6 +131,18 @@ export function LiveSurveillancePage({ user }: { user: User }) {
     } finally {
       setUploading(false);
       e.target.value = '';
+    }
+  };
+
+  const handleSwitchMode = async (cam: Camera, mode: 'cctv' | 'aerial') => {
+    try {
+      await apiFetch(`/api/cameras/${cam.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ detector_mode: mode }),
+      });
+      await loadCameras();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed switching detector mode');
     }
   };
 
@@ -172,7 +192,7 @@ export function LiveSurveillancePage({ user }: { user: User }) {
       {error && <ErrorState message={error} onRetry={loadCameras} />}
 
       {showAdd && (
-        <form onSubmit={handleAddCamera} className="bg-slate-900 border border-slate-700 rounded-xl p-4 grid sm:grid-cols-5 gap-3 items-end">
+        <form onSubmit={handleAddCamera} className="bg-slate-900 border border-slate-700 rounded-xl p-4 grid sm:grid-cols-6 gap-3 items-end">
           <div>
             <label className="block text-[11px] text-slate-400 mb-1">Name</label>
             <input value={newName} onChange={(e) => setNewName(e.target.value)} required placeholder="Front Door" className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white" />
@@ -192,6 +212,13 @@ export function LiveSurveillancePage({ user }: { user: User }) {
           <div>
             <label className="block text-[11px] text-slate-400 mb-1">Zone Group</label>
             <input value={newZoneGroup} onChange={(e) => setNewZoneGroup(e.target.value)} placeholder="lobby" className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white" />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">Detector Mode</label>
+            <select value={newDetectorMode} onChange={(e) => setNewDetectorMode(e.target.value as 'cctv' | 'aerial')} className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-sm text-white">
+              <option value="cctv">Standard (CCTV / Webcam)</option>
+              <option value="aerial">Aerial (drone)</option>
+            </select>
           </div>
           <button type="submit" className="bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold px-3 py-2 rounded cursor-pointer">Save & Start</button>
         </form>
@@ -218,6 +245,9 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-2">
                     <span className="uppercase">{cam.source_type}</span>
+                    <span className={`px-1 rounded text-[10px] font-semibold ${cam.detector_mode === 'aerial' ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40' : 'bg-slate-800 text-slate-300'}`}>
+                      {cam.detector_mode === 'aerial' ? 'AERIAL' : 'CCTV'}
+                    </span>
                     <span>group: {cam.zone_group}</span>
                   </div>
                 </div>
@@ -240,6 +270,17 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                 <div className="flex items-center gap-2 text-xs text-slate-300">
                   <span className="font-semibold text-white">{selectedCam?.name}</span>
                   <SeverityBadge value={liveState?.status || 'offline'} />
+                  {selectedCam && canEdit && (
+                    <select
+                      value={selectedCam.detector_mode}
+                      onChange={(e) => handleSwitchMode(selectedCam, e.target.value as 'cctv' | 'aerial')}
+                      className="bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-[11px] text-cyan-200"
+                      title="Select detector mode for this camera"
+                    >
+                      <option value="cctv">Standard (CCTV / Webcam)</option>
+                      <option value="aerial">Aerial (drone)</option>
+                    </select>
+                  )}
                   {liveState?.fps !== undefined && <span className="text-slate-400">{liveState.fps.toFixed(1)} FPS</span>}
                   {liveState?.inference_ms !== undefined && <span className="text-slate-400">{liveState.inference_ms} ms</span>}
                 </div>

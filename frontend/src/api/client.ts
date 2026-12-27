@@ -17,6 +17,7 @@ export interface Camera {
   source_uri: string;
   location: string;
   zone_group: string;
+  detector_mode: 'cctv' | 'aerial';
   enabled: boolean;
   status: string;
   fps: number;

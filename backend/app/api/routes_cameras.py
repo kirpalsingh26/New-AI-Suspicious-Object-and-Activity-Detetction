@@ -40,8 +40,8 @@ def create_camera(payload: CameraCreate, user: User = Depends(require_roles("adm
     db.commit()
     db.refresh(cam)
     if cam.enabled:
-        pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri)
-    log_audit(db, "camera_created", user=user, resource_type="camera", resource_id=cam.id, details={"name": cam.name, "source_type": cam.source_type})
+        pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri, cam.detector_mode)
+    log_audit(db, "camera_created", user=user, resource_type="camera", resource_id=cam.id, details={"name": cam.name, "source_type": cam.source_type, "detector_mode": cam.detector_mode})
     return cam
 
 
@@ -50,6 +50,7 @@ def upload_video_camera(
     file: UploadFile = File(...),
     name: str = Query(default="Uploaded Video"),
     zone_group: str = Query(default="default"),
+    detector_mode: str = Query(default="cctv", pattern="^(cctv|aerial)$"),
     user: User = Depends(require_roles("admin", "operator")),
     db: Session = Depends(get_db),
 ):
@@ -69,13 +70,14 @@ def upload_video_camera(
         source_uri=str(dest),
         location="Uploaded File",
         zone_group=zone_group,
+        detector_mode=detector_mode,
         enabled=True,
         status="offline",
     )
     db.add(cam)
     db.commit()
     db.refresh(cam)
-    pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri)
+    pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri, cam.detector_mode)
     log_audit(db, "video_uploaded", user=user, resource_type="camera", resource_id=cam.id, details={"filename": file.filename})
     return cam
 
@@ -95,10 +97,10 @@ def update_camera(
     db.commit()
     db.refresh(cam)
     if cam.enabled:
-        pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri)
+        pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri, cam.detector_mode)
     else:
         pipeline_manager.stop_camera(cam.id)
-    log_audit(db, "camera_updated", user=user, resource_type="camera", resource_id=cam.id)
+    log_audit(db, "camera_updated", user=user, resource_type="camera", resource_id=cam.id, details={"detector_mode": cam.detector_mode})
     return cam
 
 

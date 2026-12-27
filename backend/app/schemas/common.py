@@ -43,6 +43,7 @@ class CameraCreate(BaseModel):
     source_uri: str = Field(min_length=1, max_length=512)
     location: str = Field(default="Unspecified", max_length=128)
     zone_group: str = Field(default="default", max_length=64)
+    detector_mode: str = Field(default="cctv", pattern="^(cctv|aerial)$")
     enabled: bool = True
     calibration_json: dict[str, Any] | None = None
 
@@ -53,6 +54,7 @@ class CameraUpdate(BaseModel):
     source_uri: str | None = Field(default=None, min_length=1, max_length=512)
     location: str | None = None
     zone_group: str | None = None
+    detector_mode: str | None = Field(default=None, pattern="^(cctv|aerial)$")
     enabled: bool | None = None
     calibration_json: dict[str, Any] | None = None
 
@@ -64,6 +66,7 @@ class CameraOut(BaseModel):
     source_uri: str
     location: str
     zone_group: str
+    detector_mode: str = "cctv"
     enabled: bool
     status: str
     fps: float

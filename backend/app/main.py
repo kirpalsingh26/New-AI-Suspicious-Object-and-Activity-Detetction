@@ -26,6 +26,12 @@ mqtt_ingestor = MQTTIngestor()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    # Safe lightweight migration for existing SQLite DBs missing detector_mode
+    with engine.connect() as conn:
+        cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(cameras)").fetchall()]
+        if "detector_mode" not in cols:
+            conn.exec_driver_sql("ALTER TABLE cameras ADD COLUMN detector_mode VARCHAR(32) NOT NULL DEFAULT 'cctv'")
+            conn.commit()
     db = SessionLocal()
     try:
         seed_default_users(db)

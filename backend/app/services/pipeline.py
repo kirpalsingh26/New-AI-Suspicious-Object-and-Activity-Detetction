@@ -38,11 +38,20 @@ logger = logging.getLogger(__name__)
 class CameraPipeline:
     """Runs inference for a single camera separately from capture and web serving."""
 
-    def __init__(self, camera_id: int, camera_name: str, source_type: str, source_uri: str, shared: "PipelineManager") -> None:
+    def __init__(
+        self,
+        camera_id: int,
+        camera_name: str,
+        source_type: str,
+        source_uri: str,
+        shared: "PipelineManager",
+        detector_mode: str = "cctv",
+    ) -> None:
         self.camera_id = camera_id
         self.camera_name = camera_name
         self.source_type = source_type
         self.source_uri = source_uri
+        self.detector_mode = detector_mode if detector_mode in {"cctv", "aerial"} else "cctv"
         self.shared = shared
 
         queue_size = int(config_manager.get("system.queue_size", 4))
@@ -228,21 +237,28 @@ class CameraPipeline:
             zones = self._get_zones()
 
             # Pipeline order: detect -> track -> pose -> hands/face -> weapon link -> action -> anomaly -> rules -> alerts
-            detections = self.shared.detector.detect(frame)
+            active_detector = self.shared.aerial_detector if self.detector_mode == "aerial" else self.shared.detector
+            detections = active_detector.detect(frame)
             tracks = self.tracker.update(frame, detections, pkt.timestamp)
-            self.shared.pose.estimate(frame, tracks)
-            self.shared.hands.analyze(frame, tracks, detections)
-            self.shared.face.analyze(frame, tracks)
-            weapons = self.shared.weapons.detect(frame, detections, tracks)
-            action_events = self.shared.actions.evaluate(self.camera_id, tracks, pkt.timestamp)
+            if self.detector_mode == "aerial":
+                weapons = []
+                action_events = []
+                anomaly_score = None
+            else:
+                self.shared.pose.estimate(frame, tracks)
+                self.shared.hands.analyze(frame, tracks, detections)
+                self.shared.face.analyze(frame, tracks)
+                weapons = self.shared.weapons.detect(frame, detections, tracks)
+                action_events = self.shared.actions.evaluate(self.camera_id, tracks, pkt.timestamp)
 
-            persons = [t for t in tracks if t.class_name == "person"]
+            persons = [t for t in tracks if t.class_name in {"person", "pedestrian", "people"}]
             mean_speed = (sum(p.speed_hps for p in persons) / len(persons)) if persons else 0.0
             raised_cnt = sum(1 for p in persons if any(h.raised for h in p.hands))
-            anomaly_score = self.shared.anomaly.score(
-                self.camera_id,
-                [float(len(persons)), float(mean_speed), float(max((p.speed_hps for p in persons), default=0.0)), float(len(weapons)), float(raised_cnt)],
-            )
+            if self.detector_mode != "aerial":
+                anomaly_score = self.shared.anomaly.score(
+                    self.camera_id,
+                    [float(len(persons)), float(mean_speed), float(max((p.speed_hps for p in persons), default=0.0)), float(len(weapons)), float(raised_cnt)],
+                )
 
             rule_events = self.shared.rules.evaluate(
                 camera_id=self.camera_id,
@@ -436,6 +452,12 @@ class PipelineManager:
     def __init__(self) -> None:
         self.ws_hub = WSHub()
         self.detector = YoloDetector()
+        self.aerial_detector = YoloDetector(
+            model_path=str(config_manager.get("models.aerial_detector.path", "ml/models/visdrone.pt")),
+            config_key="models.aerial_detector",
+            model_key="aerial_detector",
+            source_tag="visdrone",
+        )
         self.pose = YoloPoseEstimator()
         self.hands = MediaPipeHandAnalyzer()
         self.face = MediaPipeFaceAnalyzer()
@@ -468,16 +490,16 @@ class PipelineManager:
             self.sync_model_statuses(db)
             cams = db.query(Camera).filter(Camera.enabled.is_(True)).all()
             for cam in cams:
-                self.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri)
+                self.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri, getattr(cam, "detector_mode", "cctv"))
         finally:
             db.close()
 
-    def start_camera(self, camera_id: int, name: str, source_type: str, source_uri: str) -> None:
+    def start_camera(self, camera_id: int, name: str, source_type: str, source_uri: str, detector_mode: str = "cctv") -> None:
         with self._lock:
             existing = self.pipelines.get(camera_id)
             if existing:
                 existing.stop()
-            p = CameraPipeline(camera_id, name, source_type, source_uri, self)
+            p = CameraPipeline(camera_id, name, source_type, source_uri, self, detector_mode=detector_mode)
             self.pipelines[camera_id] = p
             p.start()
 
@@ -501,6 +523,7 @@ class PipelineManager:
     def get_model_healths(self) -> list[ModelHealth]:
         return [
             self.detector.health(),
+            self.aerial_detector.health(),
             ByteTrackTracker().health(),
             self.pose.health(),
             self.hands.health(),
@@ -544,6 +567,15 @@ class PipelineManager:
 
     def reload_config(self) -> None:
         self.detector.reload_config()
+        self.aerial_detector.reload_config()
+
+    def reload_aerial_detector(self) -> None:
+        self.aerial_detector = YoloDetector(
+            model_path=str(config_manager.get("models.aerial_detector.path", "ml/models/visdrone.pt")),
+            config_key="models.aerial_detector",
+            model_key="aerial_detector",
+            source_tag="visdrone",
+        )
 
 
 pipeline_manager = PipelineManager()

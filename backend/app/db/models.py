@@ -44,6 +44,7 @@ class Camera(Base):
     source_uri: Mapped[str] = mapped_column(String(512), nullable=False)
     location: Mapped[str] = mapped_column(String(128), default="Unspecified", nullable=False)
     zone_group: Mapped[str] = mapped_column(String(64), default="default", nullable=False)
+    detector_mode: Mapped[str] = mapped_column(String(32), default="cctv", nullable=False)  # cctv | aerial
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="offline", nullable=False)
     fps: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)

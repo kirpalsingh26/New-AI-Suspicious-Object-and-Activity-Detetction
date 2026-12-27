@@ -15,8 +15,17 @@ logger = logging.getLogger(__name__)
 class YoloDetector(BaseDetector):
     """Ultralytics YOLO object detector behind the common BaseDetector interface."""
 
-    def __init__(self, model_path: str | None = None) -> None:
-        cfg = config_manager.get("models.detector", {}) or {}
+    def __init__(
+        self,
+        model_path: str | None = None,
+        config_key: str = "models.detector",
+        model_key: str = "detector",
+        source_tag: str = "coco",
+    ) -> None:
+        self.config_key = config_key
+        self.model_key = model_key
+        self.source_tag = source_tag
+        cfg = config_manager.get(config_key, {}) or {}
         self.confidence = float(cfg.get("confidence", 0.35))
         self.iou = float(cfg.get("iou", 0.45))
         self.imgsz = int(cfg.get("imgsz", 640))
@@ -49,7 +58,7 @@ class YoloDetector(BaseDetector):
             logger.exception("YoloDetector load error")
 
     def reload_config(self) -> None:
-        cfg = config_manager.get("models.detector", {}) or {}
+        cfg = config_manager.get(self.config_key, {}) or {}
         self.confidence = float(cfg.get("confidence", 0.35))
         self.iou = float(cfg.get("iou", 0.45))
         self.imgsz = int(cfg.get("imgsz", 640))
@@ -105,14 +114,14 @@ class YoloDetector(BaseDetector):
                     confidence=round(float(conf), 4),
                     class_id=int(cls_id),
                     class_name=str(names.get(int(cls_id), str(cls_id))),
-                    source="coco",
+                    source=self.source_tag,
                 )
             )
         return detections
 
     def health(self) -> ModelHealth:
         return ModelHealth(
-            model_key="detector",
+            model_key=self.model_key,
             provider="ultralytics",
             version=self.model_path.stem if self.model_path else "unknown",
             file_path=str(self.model_path),
