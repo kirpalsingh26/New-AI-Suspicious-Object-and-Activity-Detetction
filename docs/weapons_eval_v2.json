@@ -1,0 +1,172 @@
+{
+  "base_model": "ml/models/yolo11s.pt",
+  "trained_classes": [
+    "handgun",
+    "long_gun",
+    "knife",
+    "scissors",
+    "bat",
+    "axe"
+  ],
+  "untrained_classes": [
+    "stick_rod"
+  ],
+  "class_training_instances": {
+    "handgun": 1146,
+    "long_gun": 1448,
+    "knife": 834,
+    "scissors": 25,
+    "bat": 924,
+    "axe": 133
+  },
+  "eval_split": "test",
+  "epochs": 20,
+  "requested_epochs": 20,
+  "imgsz": 640,
+  "batch": 16,
+  "device": "mps",
+  "training_seconds": 2919.5,
+  "seconds_per_epoch": 146.0,
+  "tuned_val_thresholds": {
+    "handgun": 0.276,
+    "long_gun": 0.341,
+    "knife": 0.344,
+    "scissors": 0.2,
+    "bat": 0.325,
+    "axe": 0.202
+  },
+  "overall": {
+    "precision": 0.6725,
+    "recall": 0.5314,
+    "f1": 0.5937,
+    "mAP50": 0.5512,
+    "mAP50_95": 0.3456
+  },
+  "per_class": {
+    "handgun": {
+      "precision": 0.6788,
+      "recall": 0.7393,
+      "f1": 0.7077,
+      "mAP50": 0.7738,
+      "mAP50_95": 0.4663,
+      "val_threshold": 0.276
+    },
+    "long_gun": {
+      "precision": 0.7887,
+      "recall": 0.75,
+      "f1": 0.7689,
+      "mAP50": 0.7759,
+      "mAP50_95": 0.4913,
+      "val_threshold": 0.341
+    },
+    "knife": {
+      "precision": 0.5962,
+      "recall": 0.5419,
+      "f1": 0.5678,
+      "mAP50": 0.5282,
+      "mAP50_95": 0.2955,
+      "val_threshold": 0.344
+    },
+    "scissors": {
+      "precision": 1.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "mAP50": 0.1807,
+      "mAP50_95": 0.1745,
+      "val_threshold": 0.2
+    },
+    "bat": {
+      "precision": 0.5635,
+      "recall": 0.631,
+      "f1": 0.5954,
+      "mAP50": 0.6436,
+      "mAP50_95": 0.3725,
+      "val_threshold": 0.325
+    },
+    "axe": {
+      "precision": 0.4077,
+      "recall": 0.5263,
+      "f1": 0.4595,
+      "mAP50": 0.4052,
+      "mAP50_95": 0.2736,
+      "val_threshold": 0.202
+    }
+  },
+  "confusion_matrix": {
+    "labels": [
+      "handgun",
+      "long_gun",
+      "knife",
+      "scissors",
+      "bat",
+      "axe",
+      "background"
+    ],
+    "matrix": [
+      [
+        213,
+        18,
+        4,
+        1,
+        0,
+        3,
+        6285
+      ],
+      [
+        13,
+        304,
+        4,
+        0,
+        1,
+        2,
+        6647
+      ],
+      [
+        5,
+        7,
+        155,
+        4,
+        1,
+        28,
+        16019
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        318
+      ],
+      [
+        0,
+        4,
+        3,
+        0,
+        166,
+        0,
+        5440
+      ],
+      [
+        0,
+        1,
+        2,
+        1,
+        0,
+        3,
+        845
+      ],
+      [
+        3,
+        22,
+        35,
+        2,
+        19,
+        2,
+        0
+      ]
+    ]
+  },
+  "weights_path": "ml/models/weapons_v2.pt"
+}
