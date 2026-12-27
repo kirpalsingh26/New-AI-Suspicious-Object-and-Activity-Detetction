@@ -3,6 +3,7 @@ import { MouseEvent as ReactMouseEvent, useRef, WheelEvent } from 'react';
 import { Image as ImageIcon, Plus, RotateCcw, Trash2, Upload, Video, VideoOff, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { apiFetch, authMediaUrl, Camera, User } from '../api/client';
 import { ABLoopTimeline, PlaybackState } from '../components/ABLoopTimeline';
+import { DeepAnalysisPanel } from '../components/DeepAnalysisPanel';
 import { InlineSurveillanceReport } from '../components/InlineSurveillanceReport';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
@@ -593,7 +594,7 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                       className="text-[12.5px] bg-subtle border border-line rounded-lg px-2.5 py-1 text-ink"
                     >
                       <span className="font-medium">#{t.track_id} {t.class_name}</span>{' '}
-                      <span className="text-muted">· {t.activity} · {(t.confidence * 100).toFixed(0)}%</span>
+                      <span className="text-muted">{t.activity ? ` · ${t.activity}` : ''} · {(t.confidence * 100).toFixed(0)}%</span>
                     </div>
                   ))}
                 </div>
@@ -626,6 +627,25 @@ export function LiveSurveillancePage({ user }: { user: User }) {
               </details>
             </Card>
         </div>
+      )}
+
+      {/* Deep Analysis (uploaded videos only — leaves live mode untouched) */}
+      {selectedCam?.source_type === 'file' && (
+        <DeepAnalysisPanel
+          cameraId={selectedCam.id}
+          canEdit={canEdit}
+          onSeekTo={async (sec) => {
+            try {
+              const next = await apiFetch<PlaybackState>(`/api/cameras/${selectedCam.id}/playback`, {
+                method: 'POST',
+                body: JSON.stringify({ action: 'seek', time_s: sec }),
+              });
+              setLiveState((prev) => (prev ? { ...prev, playback: next } : prev));
+            } catch {
+              // ignore seek error
+            }
+          }}
+        />
       )}
 
       {/* Full-width Inline Surveillance Report (always visible, auto-updating, no images) */}

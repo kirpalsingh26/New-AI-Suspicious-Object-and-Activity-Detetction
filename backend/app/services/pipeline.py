@@ -21,6 +21,7 @@ from app.events.evidence.manager import EvidenceManager
 from app.events.fusion.engine import SensorFusionEngine
 from app.events.rules.engine import RuleEngine
 from app.events.verifier.gemini_verifier import GeminiVerifier
+from app.services.deep_analysis import DeepVideoAnalyzer
 from app.vision.actions.recognizer import ActionRecognizer
 from app.vision.anomaly.detector import AnomalyDetector
 from app.vision.detect.yolo_detector import YoloDetector
@@ -623,6 +624,7 @@ class PipelineManager:
         self.fusion = SensorFusionEngine()
         self.rules = RuleEngine()
         self.evidence = EvidenceManager()
+        self.deep_analyzer = DeepVideoAnalyzer(self)
         self.gemini_verifier = GeminiVerifier()
         self.alert_manager = AlertManager(
             evidence_manager=self.evidence,

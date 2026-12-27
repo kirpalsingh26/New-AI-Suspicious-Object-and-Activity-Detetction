@@ -227,6 +227,7 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
             "possible_weapons_detected": possible_weapons,
         },
         "events": timeline_events,
+        "deep_analysis": pipeline_manager.deep_analyzer.get_summary_for_report(camera_id),
         "system_info": {
             "fps": round(float(pipe.fps), 2) if pipe else 0.0,
             "models": models_info,

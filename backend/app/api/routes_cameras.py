@@ -260,6 +260,29 @@ def camera_timeline(camera_id: int, _: User = Depends(get_current_user)):
     return p.capture.timeline_state()
 
 
+@router.post("/{camera_id}/deep-analysis")
+def start_deep_analysis(
+    camera_id: int,
+    use_gemini: bool = Query(default=True),
+    _: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    cam = db.query(Camera).filter(Camera.id == camera_id).first()
+    if not cam:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    if cam.source_type != "file":
+        raise HTTPException(status_code=400, detail="Deep Analysis is only available for uploaded video files.")
+    return pipeline_manager.deep_analyzer.start(camera_id=cam.id, video_path=cam.source_uri, use_gemini=use_gemini)
+
+
+@router.get("/{camera_id}/deep-analysis")
+def get_deep_analysis(camera_id: int, _: User = Depends(get_current_user)):
+    st = pipeline_manager.deep_analyzer.get_state(camera_id)
+    if not st:
+        return {"status": "idle", "camera_id": camera_id, "progress_pct": 0, "final_objects": [], "timeline": []}
+    return st
+
+
 class PlaybackRequest(BaseModel):
     action: str = Field(pattern="^(play|pause|toggle_play|seek|step_prev|step_next|set_loop|clear_loop|set_speed)$")
     time_s: float | None = Field(default=None, ge=0.0)

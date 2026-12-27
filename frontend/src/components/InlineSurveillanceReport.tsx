@@ -55,6 +55,20 @@ interface ReportData {
     possible_weapons_detected: string[];
   };
   events: ReportEvent[];
+  deep_analysis?: {
+    job_id: string;
+    total_frames: number;
+    gemini_status: string;
+    final_objects: Array<{
+      object_id: number;
+      final_label: string;
+      confidence: number;
+      status: string;
+      local_label: string;
+      gemini_label: string;
+      reason: string;
+    }>;
+  } | null;
   system_info: {
     fps: number;
     models: Array<{ model_key: string; provider: string; version: string; status: string }>;
@@ -288,7 +302,27 @@ export function InlineSurveillanceReport({
               </div>
             </div>
 
-            {/* 4. System info and limitations */}
+            {/* 4. Deep analysis summary (text-only, if completed) */}
+            {report.deep_analysis && (
+              <div className="pt-4 border-t border-line space-y-2">
+                <h3 className="text-[14px] font-semibold text-ink">
+                  Deep Analysis Verdict <span className="text-muted font-normal text-[13px]">· {report.deep_analysis.total_frames} frames · Gemini: {report.deep_analysis.gemini_status}</span>
+                </h3>
+                {report.deep_analysis.final_objects.length === 0 ? (
+                  <p className="text-[13px] text-muted">No weapon or suspect object confirmed.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {report.deep_analysis.final_objects.map((o) => (
+                      <Badge key={o.object_id} tone={o.status === 'confirmed' ? 'low' : 'high'}>
+                        {o.final_label} · {(o.confidence * 100).toFixed(0)}% · {o.status} (local: {o.local_label} / gemini: {o.gemini_label})
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 5. System info and limitations */}
             <div className="grid md:grid-cols-2 gap-6 pt-4 border-t border-line">
               <div className="space-y-2">
                 <h3 className="text-[14px] font-semibold text-ink">
