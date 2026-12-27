@@ -185,13 +185,15 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
     possible_weapons = [w["display_text"] for w in possible_weapons_list]
 
     # Remove losing weapon labels from timeline_events so report/PDF/CSV only ever show the winner
+    # without silently downgrading a stored critical alert's severity.
     winner_by_holder = {w["holder_id"]: w for w in possible_weapons_list if w.get("holder_id") is not None}
     for e in timeline_events:
         if e["event_type"] == "weapon_held" and e["track_ids"]:
             win = winner_by_holder.get(e["track_ids"][0])
             if win is not None:
                 e["label"] = win["type"]
-                e["severity"] = win["severity"]
+                if e["severity"] != "critical":
+                    e["severity"] = win["severity"]
                 e["confidence"] = win["best_confidence"]
 
     by_type = dict(Counter(e["event_type"] for e in timeline_events))

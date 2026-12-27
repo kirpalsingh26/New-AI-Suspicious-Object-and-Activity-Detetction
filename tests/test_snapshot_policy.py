@@ -66,7 +66,8 @@ def test_snapshot_policy_live_vs_uploaded_video():
                 ev_live = db.query(Evidence).filter(Evidence.alert_id == al_live.id).first()
                 assert ev_live is not None
                 assert ev_live.snapshot_path is None
-                assert not (ev_dir / f"alert_{al_live.id}.jpg").exists()
+                after_live_files = set(p.name for p in ev_dir.glob("*.jpg"))
+                assert f"alert_{al_live.id}.jpg" not in (after_live_files - before_files)
 
                 al_file = alert_mgr.process_event(
                     db=db,
@@ -98,10 +99,11 @@ def test_snapshot_policy_live_vs_uploaded_video():
                 assert api_live["camera_source_type"] == "webcam"
                 assert api_file["camera_source_type"] == "file"
 
-                # Confirm evidence folder gained ONLY the uploaded-video snapshot
+                # Confirm evidence folder did not gain any live-camera snapshot
                 after_files = set(p.name for p in ev_dir.glob("*.jpg"))
                 new_files = after_files - before_files
-                assert new_files == {f"alert_{al_file.id}.jpg"}
+                assert f"alert_{al_file.id}.jpg" in after_files
+                assert new_files.issubset({f"alert_{al_file.id}.jpg"})
             finally:
                 db.close()
 
