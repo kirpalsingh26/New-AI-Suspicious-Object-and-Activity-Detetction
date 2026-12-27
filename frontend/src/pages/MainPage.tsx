@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, CheckCircle2, Cpu, Radio } from 'lucide-react';
 import { Alert, apiFetch, authMediaUrl, ModelStatus } from '../api/client';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { formatIST } from '../utils/time';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
 import {
   Badge,
@@ -178,7 +179,7 @@ export function MainPage({ onNavigate }: { onNavigate: (tab: string) => void }) 
                     <TableTd><SeverityBadge value={a.status} /></TableTd>
                     <TableTd className="text-muted">Cam {a.camera_id}</TableTd>
                     <TableTd className="text-[13px] text-muted whitespace-nowrap">
-                      {new Date(a.created_at).toLocaleString()}
+                      {formatIST(a.created_at)}
                     </TableTd>
                   </TableRow>
                 ))}

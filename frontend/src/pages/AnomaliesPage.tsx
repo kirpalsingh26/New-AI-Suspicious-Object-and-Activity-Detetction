@@ -3,6 +3,7 @@ import { apiFetch, ModelStatus } from '../api/client';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
 import { Badge, Card, CardHeader, Table, TableBody, TableHead, TableRow, TableTd, TableTh } from '../components/ui';
+import { formatIST } from '../utils/time';
 
 interface AnomalyItem {
   id: number;
@@ -99,7 +100,7 @@ export function AnomaliesPage() {
                   </TableTd>
                   <TableTd className="text-muted">Cam {a.camera_id}</TableTd>
                   <TableTd className="text-[13px] text-muted whitespace-nowrap">
-                    {new Date(a.created_at).toLocaleString()}
+                    {formatIST(a.created_at)}
                   </TableTd>
                 </TableRow>
               ))}

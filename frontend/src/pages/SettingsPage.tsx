@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Save, Trash2 } from 'lucide-react';
 import { apiFetch, User } from '../api/client';
 import { ErrorState, LoadingState } from '../components/StatusBox';
+import { formatIST } from '../utils/time';
 import {
   Button,
   Card,
@@ -440,7 +441,7 @@ export function SettingsPage({ user }: { user: User }) {
                   {audit.map((a) => (
                     <TableRow key={a.id}>
                       <TableTd className="text-[13px] text-muted whitespace-nowrap">
-                        {new Date(a.created_at).toLocaleString()}
+                        {formatIST(a.created_at)}
                       </TableTd>
                       <TableTd className="font-medium">{a.username}</TableTd>
                       <TableTd className="font-mono text-[13px] text-accent">{a.action}</TableTd>

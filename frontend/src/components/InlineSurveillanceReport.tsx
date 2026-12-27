@@ -3,6 +3,7 @@ import { FileSpreadsheet, FileText } from 'lucide-react';
 import { apiFetch, authMediaUrl } from '../api/client';
 import { formatTimecode } from './ABLoopTimeline';
 import { SeverityBadge } from './SeverityBadge';
+import { formatISTTime } from '../utils/time';
 import { EmptyState, ErrorState, LoadingState } from './StatusBox';
 import { Badge, Button, Card, CardHeader, Table, TableBody, TableHead, TableRow, TableTd, TableTh } from './ui';
 
@@ -227,7 +228,7 @@ export function InlineSurveillanceReport({
                           <TableTd className="font-mono text-[13px] text-muted whitespace-nowrap">
                             {e.media_time_s !== null
                               ? formatTimecode(e.media_time_s)
-                              : new Date(e.timestamp).toLocaleTimeString()}
+                              : formatISTTime(e.timestamp)}
                           </TableTd>
                           <TableTd>
                             <div className="font-medium text-ink">{e.label}</div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle, Download, HelpCircle, XCircle } from 'lucide-react';
 import { Alert, apiFetch, authMediaUrl, User } from '../api/client';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { formatIST } from '../utils/time';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
 import {
   Badge,
@@ -163,7 +164,7 @@ export function IncidentsPage({ user }: { user: User }) {
                   </TableTd>
                   <TableTd className="text-muted">Cam {a.camera_id}</TableTd>
                   <TableTd className="text-[13px] text-muted whitespace-nowrap">
-                    {new Date(a.created_at).toLocaleString()}
+                    {formatIST(a.created_at)}
                   </TableTd>
                 </TableRow>
               ))}
@@ -178,7 +179,7 @@ export function IncidentsPage({ user }: { user: User }) {
         onClose={() => setSelected(null)}
         variant="drawer"
         title={selected ? selected.title : 'Incident details'}
-        subtitle={selected ? `Alert #${selected.id} · Camera ${selected.camera_id} · ${new Date(selected.created_at).toLocaleString()}` : undefined}
+        subtitle={selected ? `Alert #${selected.id} · Camera ${selected.camera_id} · ${formatIST(selected.created_at)}` : undefined}
       >
         {selected && (
           <div className="space-y-5">
@@ -332,7 +333,7 @@ export function IncidentsPage({ user }: { user: User }) {
                         {r.notes ? `: ${r.notes}` : ''}
                       </span>
                       <span className="text-[12px] text-muted whitespace-nowrap">
-                        {new Date(r.created_at).toLocaleString()}
+                        {formatIST(r.created_at)}
                       </span>
                     </div>
                   ))}
