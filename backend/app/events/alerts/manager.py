@@ -144,13 +144,23 @@ class AlertManager:
         db.commit()
         db.refresh(alert)
 
-        snapshot_name = self.evidence_manager.save_snapshot(alert.id, frame) if frame is not None else None
+        source_type = cam.source_type if cam else "unknown"
+        # Snapshot policy enforced in backend:
+        # - Live webcam / IP (rtsp) cameras: do NOT save any snapshot image file.
+        # - Uploaded video files: save event snapshot JPEG as before.
+        should_save_snapshot = (source_type == "file") and (frame is not None)
+        snapshot_name = self.evidence_manager.save_snapshot(alert.id, frame) if should_save_snapshot else None
         evidence = self.evidence_manager.create_evidence_record(
             db=db,
             alert_id=alert.id,
             event_id=ev_rec.id,
             snapshot_name=snapshot_name,
-            metadata={"camera_id": camera_id, "event_type": ev_rec.event_type, "explanation": ev_rec.explanation_json},
+            metadata={
+                "camera_id": camera_id,
+                "source_type": source_type,
+                "event_type": ev_rec.event_type,
+                "explanation": ev_rec.explanation_json,
+            },
             sensor_snapshot=reading_dicts,
         )
 

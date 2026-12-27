@@ -261,13 +261,19 @@ export function MainPage({ onNavigate }: { onNavigate: (tab: string) => void }) 
               </span>
             </div>
             <p className="text-[14px] text-ink leading-relaxed">{selectedAlert.message}</p>
-            {ev?.snapshot_path && (
+            {ev?.snapshot_path ? (
               <div className="rounded-xl overflow-hidden border border-line bg-subtle">
                 <img
                   src={authMediaUrl(`/api/incidents/evidence/${ev.snapshot_path}`)}
                   alt="Alert snapshot"
                   className="w-full max-h-64 object-contain"
                 />
+              </div>
+            ) : (
+              <div className="rounded-xl border border-line bg-subtle px-4 py-6 text-center text-[13px] text-muted">
+                {selectedAlert.camera_source_type && selectedAlert.camera_source_type !== 'file'
+                  ? 'No snapshot (live camera)'
+                  : 'No snapshot'}
               </div>
             )}
             <div>

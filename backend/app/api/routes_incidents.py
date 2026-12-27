@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import get_current_user, require_roles
 from app.db.database import get_db
-from app.db.models import Alert, EventRecord, Evidence, Review, User
+from app.db.models import Alert, Camera, EventRecord, Evidence, Review, User
 from app.schemas.common import AlertOut, ReviewCreate, ReviewOut
 from app.services.audit import log_audit
 from app.services.pipeline import pipeline_manager
@@ -51,11 +51,23 @@ def list_incidents(
         .limit(page_size)
         .all()
     )
+    cam_ids = {a.camera_id for a in items}
+    cam_types = {
+        c.id: c.source_type
+        for c in db.query(Camera).filter(Camera.id.in_(cam_ids)).all()
+    } if cam_ids else {}
+
+    serialized = []
+    for a in items:
+        d = AlertOut.model_validate(a).model_dump(mode="json")
+        d["camera_source_type"] = cam_types.get(a.camera_id)
+        serialized.append(d)
+
     return {
         "total": total,
         "page": page,
         "page_size": page_size,
-        "items": [AlertOut.model_validate(a).model_dump(mode="json") for a in items],
+        "items": serialized,
     }
 
 
@@ -107,7 +119,10 @@ def get_incident(alert_id: int, _: User = Depends(get_current_user), db: Session
     )
     if not a:
         raise HTTPException(status_code=404, detail="Incident not found")
-    return a
+    cam = db.query(Camera).filter(Camera.id == a.camera_id).first()
+    out = AlertOut.model_validate(a)
+    out.camera_source_type = cam.source_type if cam else None
+    return out
 
 
 @router.post("/{alert_id}/acknowledge", response_model=AlertOut)

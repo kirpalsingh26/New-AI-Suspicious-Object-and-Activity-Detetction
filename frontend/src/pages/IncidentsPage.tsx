@@ -209,7 +209,11 @@ export function IncidentsPage({ user }: { user: User }) {
                     className="w-full h-44 object-contain bg-[#1F1E1C]"
                   />
                 ) : (
-                  <div className="h-44 flex items-center justify-center text-[13px] text-muted">No snapshot</div>
+                  <div className="h-44 flex items-center justify-center text-[13px] text-muted px-3 text-center">
+                    {selected.camera_source_type && selected.camera_source_type !== 'file'
+                      ? 'No snapshot (live camera)'
+                      : 'No snapshot'}
+                  </div>
                 )}
               </div>
               <div className="border border-line rounded-xl overflow-hidden bg-subtle">

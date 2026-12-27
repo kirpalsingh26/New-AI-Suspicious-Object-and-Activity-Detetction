@@ -112,6 +112,7 @@ export interface Alert {
   ai_verdict?: string | null;
   ai_disagreement?: boolean;
   ai_review_json?: AIReview | null;
+  camera_source_type?: 'webcam' | 'rtsp' | 'file' | string | null;
   created_at: string;
   event: EventRecord;
   evidence: Evidence[];

@@ -247,6 +247,7 @@ class AlertOut(BaseModel):
     ai_verdict: str | None = None
     ai_disagreement: bool = False
     ai_review_json: dict[str, Any] | None = None
+    camera_source_type: str | None = None
     created_at: datetime
     updated_at: datetime
     event: EventOut
