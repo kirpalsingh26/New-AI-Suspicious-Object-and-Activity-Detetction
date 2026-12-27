@@ -132,7 +132,13 @@ class CameraPipeline:
         self.seen_object_classes: set[str] = set()
         self.seen_weapons: set[str] = set()
         self.seen_weapon_stats: dict[str, dict[str, Any]] = {}
-        self.weapon_tracker = WeaponEpisodeTracker(max_gap_s=5.0)
+        self.weapon_tracker = WeaponEpisodeTracker(
+            max_gap_s=5.0,
+            live_mode=(source_type != "file"),
+            live_window_s=3.0,
+            dual_weapon_min_frames=10,
+            close_margin_ratio=0.15,
+        )
         self._last_seek_epoch: int = 0
         self._zones_cache: list[dict[str, Any]] = []
         self._zones_loaded_at: float = 0.0
@@ -391,18 +397,28 @@ class CameraPipeline:
                     [float(len(persons)), float(mean_speed), float(max((p.speed_hps for p in persons), default=0.0)), float(len(weapons)), float(raised_cnt)],
                 )
 
-            # Group weapons by physical object (box overlap + time, 1-to-1 per frame).
+            # Enforce ONE winning weapon per person (whole video for uploads; last 3s + hysteresis for live).
             # Never append duplicate episodes on looped video replays.
             if pkt.is_replay:
                 physical_weapon_map: dict[int, dict[str, Any]] = {}
             else:
-                episode_map = self.weapon_tracker.update(
+                physical_weapon_map = self.weapon_tracker.update(
                     weapons,
                     timestamp=pkt.timestamp,
                     media_time_s=pkt.media_time_s,
                     frame_index=pkt.frame_index,
                 )
-                physical_weapon_map = {id_wp: ep.to_dict() for id_wp, ep in episode_map.items()}
+            # Replace losing label on the video box overlay and downstream state;
+            # raw_weapon_candidates keeps the unmodified detector debug output.
+            for wp in weapons:
+                ep = physical_weapon_map.get(id(wp))
+                if ep is not None:
+                    wp.class_name = str(ep["type"])
+                    wp.group_type = "firearm" if ep["type"] == "Gun" else ("sharp" if ep["type"] in {"Knife", "Scissors", "Axe"} else wp.group_type)
+                    wp.review_required = bool(ep["review_required"])
+                    wp.confidence = float(ep["best_confidence"])
+                    if ep.get("holder_id") is not None:
+                        wp.linked_track_id = int(ep["holder_id"])
 
             rule_events = self.shared.rules.evaluate(
                 camera_id=self.camera_id,
@@ -446,13 +462,13 @@ class CameraPipeline:
             for tr in tracks:
                 self.seen_track_ids.add(tr.track_id)
                 self.seen_object_classes.add(tr.class_name)
-            # Sync single-entry-per-physical-weapon stats from episode tracker
+            # Sync single-entry-per-person weapon stats from episode tracker
             self.seen_weapon_stats = {}
             self.seen_weapons = set()
-            for ep_dict in self.weapon_tracker.snapshot():
+            for ep_dict in self.weapon_tracker.snapshot(now_ts=pkt.timestamp):
                 wkey = f"phys:{ep_dict['group_id']}"
                 self.seen_weapons.add(wkey)
-                self.seen_weapon_stats[wkey] = ep_dict
+                self.seen_weapon_stats[wkey] = {k: v for k, v in ep_dict.items() if k != "_episode_ids"}
 
             # Stamp media timestamp on events so reports can seek straight to each moment
             if pkt.media_time_s is not None:

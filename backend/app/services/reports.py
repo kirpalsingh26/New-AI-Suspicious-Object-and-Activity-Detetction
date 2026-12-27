@@ -149,10 +149,12 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
     objects_detected = sorted(
         set(t.class_name for t in track_rows) | (set(pipe.seen_object_classes) if pipe else set())
     )
-    # ONE entry per physical weapon (box overlap + time + confidence-weighted class voting)
+    # ONE weapon per person (unless 2 separate non-overlapping objects in different hands >= 10 frames)
     if pipe and getattr(pipe, "weapon_tracker", None) and pipe.weapon_tracker.episodes:
-        # Filter out isolated 1-frame stray glitches when real multi-frame tracks exist
-        possible_weapons_list = pipe.weapon_tracker.snapshot(min_detections=2)
+        possible_weapons_list = [
+            {k: v for k, v in w.items() if k != "_episode_ids"}
+            for w in pipe.weapon_tracker.snapshot(min_detections=2)
+        ]
         # Filter by AB-loop range if active
         if effective_scope == "ab_loop" and loop_start is not None and loop_end is not None:
             possible_weapons_list = [
@@ -181,6 +183,16 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
                 })
         possible_weapons_list = group_weapon_detections(raw_weapon_items, max_gap_s=5.0)
     possible_weapons = [w["display_text"] for w in possible_weapons_list]
+
+    # Remove losing weapon labels from timeline_events so report/PDF/CSV only ever show the winner
+    winner_by_holder = {w["holder_id"]: w for w in possible_weapons_list if w.get("holder_id") is not None}
+    for e in timeline_events:
+        if e["event_type"] == "weapon_held" and e["track_ids"]:
+            win = winner_by_holder.get(e["track_ids"][0])
+            if win is not None:
+                e["label"] = win["type"]
+                e["severity"] = win["severity"]
+                e["confidence"] = win["best_confidence"]
 
     by_type = dict(Counter(e["event_type"] for e in timeline_events))
     by_severity = dict(Counter(e["severity"] for e in timeline_events))

@@ -464,6 +464,7 @@ class RuleEngine:
                         eff_review = bool(ep["review_required"])
                         cooldown_key = f"weapon:{camera_id}:phys-{ep['group_id']}"
                         group_id = ep["group_id"]
+                        label = eff_class
                     else:
                         eff_class = wp.class_name
                         eff_conf = wp.confidence
@@ -471,7 +472,7 @@ class RuleEngine:
                         eff_review = wp.review_required
                         cooldown_key = f"weapon:{camera_id}:{wp.object_key or wp.object_id or 'untracked'}"
                         group_id = wp.object_id
-                    label = f"Possible Weapon ({eff_class})"
+                        label = f"Possible Weapon ({eff_class})"
                     if eff_holder is not None:
                         hand_txt = wp.linked_hand or "hand"
                         link_desc = f"linked to person #{eff_holder}'s {hand_txt}"
