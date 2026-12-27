@@ -54,7 +54,7 @@ models:
     enabled: true
   weapons:
     provider: yolo_weapon_custom
-    path: ml/models/weapons.pt
+    path: ml/models/weapons_retrained.pt
     coco_proxy_enabled: true
     confidence: 0.28
     imgsz: 640
