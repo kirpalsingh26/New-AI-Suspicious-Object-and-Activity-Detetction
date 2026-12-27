@@ -20,8 +20,9 @@ const LABELS: Record<string, string> = {
   cctv: 'CCTV',
 };
 
-export function SeverityBadge({ value }: { value: string }) {
-  const key = (value || '').toLowerCase();
-  const label = LABELS[key] || value.replace(/_/g, ' ');
+export function SeverityBadge({ value }: { value?: string | null }) {
+  const safe = value || 'unknown';
+  const key = safe.toLowerCase();
+  const label = LABELS[key] || safe.replace(/_/g, ' ');
   return <Badge tone={toneForValue(key)}>{label}</Badge>;
 }

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, clearAuth, getStoredUser, getToken, User } from './api/client';
 import { CriticalAlertBanner, LiveCriticalAlert } from './components/CriticalAlertBanner';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { useLiveSocket, WSMessage } from './hooks/useLiveSocket';
 import { ActivityMonitoringPage } from './pages/ActivityMonitoringPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
@@ -275,16 +276,18 @@ function DashboardShell({ user, onLogout }: { user: User; onLogout: () => void }
         <CriticalAlertBanner alert={criticalAlert} onAcknowledge={acknowledgeCritical} />
 
         <main className="flex-1 px-5 py-6 md:px-8 md:py-8 lg:px-10 max-w-[1440px] w-full mx-auto">
-          {tab === 'main' && <MainPage onNavigate={setTab} />}
-          {tab === 'live' && <LiveSurveillancePage user={user} />}
-          {tab === 'activities' && <ActivityMonitoringPage />}
-          {tab === 'anomalies' && <AnomaliesPage />}
-          {tab === 'zones' && <RestrictedZonesPage user={user} />}
-          {tab === 'hardware' && <HardwarePage user={user} />}
-          {tab === 'incidents' && <IncidentsPage user={user} />}
-          {tab === 'analytics' && <AnalyticsPage />}
-          {tab === 'models' && <ModelPerformancePage />}
-          {tab === 'settings' && <SettingsPage user={user} />}
+          <ErrorBoundary resetKey={tab} title="This page hit an unexpected error">
+            {tab === 'main' && <MainPage onNavigate={setTab} />}
+            {tab === 'live' && <LiveSurveillancePage user={user} />}
+            {tab === 'activities' && <ActivityMonitoringPage />}
+            {tab === 'anomalies' && <AnomaliesPage />}
+            {tab === 'zones' && <RestrictedZonesPage user={user} />}
+            {tab === 'hardware' && <HardwarePage user={user} />}
+            {tab === 'incidents' && <IncidentsPage user={user} />}
+            {tab === 'analytics' && <AnalyticsPage />}
+            {tab === 'models' && <ModelPerformancePage />}
+            {tab === 'settings' && <SettingsPage user={user} />}
+          </ErrorBoundary>
         </main>
       </div>
     </div>
@@ -305,13 +308,15 @@ export function App() {
   }
 
   return (
-    <DashboardShell
-      user={user}
-      onLogout={() => {
-        clearAuth();
-        setUser(null);
-      }}
-    />
+    <ErrorBoundary title="Application error">
+      <DashboardShell
+        user={user}
+        onLogout={() => {
+          clearAuth();
+          setUser(null);
+        }}
+      />
+    </ErrorBoundary>
   );
 }
 

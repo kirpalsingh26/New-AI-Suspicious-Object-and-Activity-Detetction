@@ -10,13 +10,21 @@ export function LoadingState({ label = 'Loading…' }: { label?: string }) {
   );
 }
 
-export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+export function ErrorState({
+  title = 'Unable to load data',
+  message,
+  onRetry,
+}: {
+  title?: string;
+  message: string;
+  onRetry?: () => void;
+}) {
   return (
     <div className="bg-critical-soft border border-critical/30 rounded-xl p-5 flex items-start justify-between gap-4">
       <div className="flex items-start gap-3">
         <AlertTriangle className="w-5 h-5 text-critical shrink-0 mt-0.5" />
         <div>
-          <p className="text-[14px] font-medium text-critical">Unable to load data</p>
+          <p className="text-[14px] font-medium text-critical">{title}</p>
           <p className="text-[13px] text-ink mt-0.5">{message}</p>
         </div>
       </div>

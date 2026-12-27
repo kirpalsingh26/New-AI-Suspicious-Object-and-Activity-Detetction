@@ -89,6 +89,17 @@ def upload_video_camera(
     return cam
 
 
+SUPPORTED_PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+HEIC_PHOTO_EXTENSIONS = {".heic", ".heif"}
+MAX_PHOTO_BYTES = 20 * 1024 * 1024  # 20 MB
+MAX_PHOTO_PIXELS = 40_000_000  # 40 MP safety cap against decompression bombs
+_HEIC_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"heim", b"heis")
+
+
+def _looks_like_heic(raw: bytes) -> bool:
+    return len(raw) >= 12 and raw[4:8] == b"ftyp" and raw[8:12].lower() in _HEIC_BRANDS
+
+
 @router.post("/analyze-photo")
 def analyze_uploaded_photo(
     file: UploadFile = File(...),
@@ -99,16 +110,49 @@ def analyze_uploaded_photo(
 ):
     """Upload a still photo on Live Surveillance and run the exact same detection/weapon pipeline."""
     ext = Path(file.filename or "photo.jpg").suffix.lower()
-    if ext not in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
-        raise HTTPException(status_code=400, detail=f"Unsupported image extension: {ext}")
+    if ext in HEIC_PHOTO_EXTENSIONS or (file.content_type or "").lower() in {"image/heic", "image/heif"}:
+        raise HTTPException(
+            status_code=400,
+            detail="HEIC/HEIF photos are not supported. Please convert to JPG, PNG, or WEBP and upload again.",
+        )
+    if ext not in SUPPORTED_PHOTO_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported image format ({ext or 'unknown'}). Supported formats: JPG, PNG, WEBP, BMP.",
+        )
 
-    raw_bytes = file.file.read()
+    raw_bytes = file.file.read(MAX_PHOTO_BYTES + 1)
     if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded image file is empty")
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+    if len(raw_bytes) > MAX_PHOTO_BYTES:
+        max_mb = MAX_PHOTO_BYTES // (1024 * 1024)
+        raise HTTPException(
+            status_code=413,
+            detail=f"Photo is too large (max {max_mb} MB). Please resize or compress it and try again.",
+        )
+    if _looks_like_heic(raw_bytes):
+        raise HTTPException(
+            status_code=400,
+            detail="This file appears to be HEIC/HEIF format (even if renamed). Please convert it to JPG, PNG, or WEBP.",
+        )
+
     arr = np.frombuffer(raw_bytes, dtype=np.uint8)
-    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    try:
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    except cv2.error:
+        frame = None
     if frame is None or frame.size == 0:
-        raise HTTPException(status_code=400, detail="Could not decode image file")
+        raise HTTPException(
+            status_code=400,
+            detail="Could not decode image file. It may be corrupted or not a valid JPG, PNG, WEBP, or BMP image.",
+        )
+
+    h, w = frame.shape[:2]
+    if w * h > MAX_PHOTO_PIXELS:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Photo dimensions ({w}×{h}) are too large to analyze safely (max 40 megapixels). Please resize it and try again.",
+        )
 
     uploads_dir = config_manager.resolve_path(str(config_manager.get("system.uploads_dir", "data/uploads")))
     uploads_dir.mkdir(parents=True, exist_ok=True)
@@ -116,7 +160,6 @@ def analyze_uploaded_photo(
     (uploads_dir / saved_name).write_bytes(raw_bytes)
 
     t0 = time.perf_counter()
-    h, w = frame.shape[:2]
     ts = time.time()
     active_detector = pipeline_manager.aerial_detector if detector_mode == "aerial" else pipeline_manager.detector
     detections = active_detector.detect(frame)
@@ -124,13 +167,13 @@ def analyze_uploaded_photo(
     tracker = ByteTrackTracker()
     tracks = tracker.update(frame, detections, ts)
     suppressed_count = 0
+    raw_weapon_candidates: list[dict[str, object]] = []
     if detector_mode == "aerial":
         weapons = []
     else:
         pipeline_manager.pose.estimate(frame, tracks)
         pipeline_manager.hands.analyze(frame, tracks, detections)
         pipeline_manager.face.analyze(frame, tracks)
-        raw_weapon_candidates: list[dict[str, object]] = []
         photo_tracking_id = -(uuid.uuid4().int & 0x7FFFFFFF)
         try:
             weapons = pipeline_manager.weapons.detect(
@@ -169,6 +212,31 @@ def analyze_uploaded_photo(
     if not ok:
         raise HTTPException(status_code=500, detail="Failed encoding annotated image")
 
+    object_counts: dict[str, int] = {}
+    for d in detections:
+        object_counts[d.class_name] = object_counts.get(d.class_name, 0) + 1
+    weapon_payload = [
+        {
+            "class_name": wp.class_name,
+            "group_type": wp.group_type,
+            "length_class": wp.length_class,
+            "confidence": round(float(wp.confidence), 3),
+            "object_id": wp.object_id,
+            "linked_track_id": wp.linked_track_id,
+            "linked_hand": wp.linked_hand,
+            "source_model": wp.source_model,
+            "class_scores": wp.class_scores,
+            "review_required": wp.review_required,
+            "severity": "critical" if wp.group_type == "firearm" else "high",
+        }
+        for wp in weapons
+    ]
+    highest_severity = "none"
+    if any(wp["severity"] == "critical" for wp in weapon_payload):
+        highest_severity = "critical"
+    elif weapon_payload:
+        highest_severity = "high"
+
     log_audit(db, "photo_analyzed", user=user, resource_type="photo", details={"filename": file.filename, "weapons": len(weapons)})
     return {
         "filename": file.filename or saved_name,
@@ -190,23 +258,15 @@ def analyze_uploaded_photo(
             }
             for d in detections
         ],
-        "weapons": [
-            {
-                "class_name": wp.class_name,
-                "group_type": wp.group_type,
-                "length_class": wp.length_class,
-                "confidence": round(float(wp.confidence), 3),
-                "object_id": wp.object_id,
-                "linked_track_id": wp.linked_track_id,
-                "linked_hand": wp.linked_hand,
-                "source_model": wp.source_model,
-                "class_scores": wp.class_scores,
-                "review_required": wp.review_required,
-                "severity": "critical" if wp.group_type == "firearm" else "high",
-            }
-            for wp in weapons
-        ],
+        "weapons": weapon_payload,
         "raw_weapon_candidates": raw_weapon_candidates,
+        "summary": {
+            "total_objects": len(detections),
+            "people_count": len(persons),
+            "weapon_count": len(weapon_payload),
+            "highest_severity": highest_severity,
+            "object_counts": object_counts,
+        },
     }
 
 
