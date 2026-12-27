@@ -326,13 +326,18 @@ class WeaponEpisodeTracker:
             best_ep: PhysicalWeaponEpisode | None = None
             best_score = -1.0
             for ep in self.episodes:
-                # Two detections WITH bounding boxes in the same frame must stay 1-to-1
-                # (so two real weapons visible at once remain two entries).
-                # Legacy rows without bboxes sharing the same object/holder collapse together.
-                if ep.group_id in assigned_ep_ids and bbox is not None:
-                    continue
                 if self._time_gap(ep, timestamp, media_time_s) > self.max_gap_s:
                     continue
+                # Two detections WITH bounding boxes in the same frame stay separate
+                # UNLESS their boxes strongly overlap (dual-class or crop duplicate on
+                # the exact same physical object).
+                if ep.group_id in assigned_ep_ids and bbox is not None:
+                    if ep.last_bbox is None:
+                        continue
+                    same_frame_iou = bbox_iou(ep.last_bbox, bbox)
+                    same_frame_contain = bbox_containment(ep.last_bbox, bbox)
+                    if same_frame_iou < 0.35 and same_frame_contain < 0.50:
+                        continue
                 score = self._spatial_score(ep, bbox, holder_id, object_id, object_key)
                 if score is not None and score > best_score:
                     best_score = score
@@ -366,8 +371,12 @@ class WeaponEpisodeTracker:
 
         return result
 
-    def snapshot(self) -> list[dict[str, Any]]:
-        return [ep.to_dict(self.close_margin_ratio) for ep in self.episodes]
+    def snapshot(self, min_detections: int = 1) -> list[dict[str, Any]]:
+        eps = [ep for ep in self.episodes if ep.detections_count >= min_detections]
+        if not eps and self.episodes:
+            # Never hide all detections if every single episode was a 1-frame hit
+            eps = list(self.episodes)
+        return [ep.to_dict(self.close_margin_ratio) for ep in eps]
 
 
 def group_weapon_detections(

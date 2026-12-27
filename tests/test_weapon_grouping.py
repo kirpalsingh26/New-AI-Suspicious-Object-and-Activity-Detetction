@@ -85,6 +85,21 @@ def test_two_real_weapons_visible_simultaneously_stay_separate():
     assert labels == ["handgun", "knife"]
 
 
+def test_same_frame_overlapping_dual_class_or_crop_merges_to_one():
+    items = [
+        {"class_name": "handgun", "confidence": 0.65, "bbox": [100, 100, 180, 170], "holder_id": 2, "media_time_s": 7.5, "timestamp": 1007.5, "frame_index": 225},
+        {"class_name": "handgun", "confidence": 0.68, "bbox": [102, 102, 182, 172], "holder_id": 2, "media_time_s": 7.6, "timestamp": 1007.6, "frame_index": 228},
+        # Same frame, strongly overlapping stray 'knife' box on the exact same physical handgun
+        {"class_name": "knife", "confidence": 0.70, "bbox": [104, 104, 176, 168], "holder_id": 2, "media_time_s": 7.6, "timestamp": 1007.6, "frame_index": 228},
+        {"class_name": "handgun", "confidence": 0.64, "bbox": [105, 103, 183, 173], "holder_id": 2, "media_time_s": 7.7, "timestamp": 1007.7, "frame_index": 231},
+    ]
+    grouped = group_weapon_detections(items)
+    assert len(grouped) == 1
+    assert grouped[0]["type"] == "handgun"
+    assert grouped[0]["holder_id"] == 2
+    assert grouped[0]["detections_count"] == 4
+
+
 def test_csv_and_pdf_exports_render_grouped_weapons_table():
     grouped = group_weapon_detections([
         {"class_name": "handgun", "confidence": 0.70, "bbox": [100, 100, 180, 180], "holder_id": 2, "media_time_s": 7.0, "timestamp": 1007.0, "frame_index": 1},

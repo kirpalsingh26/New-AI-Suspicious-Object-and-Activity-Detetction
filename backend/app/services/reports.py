@@ -151,7 +151,8 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
     )
     # ONE entry per physical weapon (box overlap + time + confidence-weighted class voting)
     if pipe and getattr(pipe, "weapon_tracker", None) and pipe.weapon_tracker.episodes:
-        possible_weapons_list = pipe.weapon_tracker.snapshot()
+        # Filter out isolated 1-frame stray glitches when real multi-frame tracks exist
+        possible_weapons_list = pipe.weapon_tracker.snapshot(min_detections=2)
         # Filter by AB-loop range if active
         if effective_scope == "ab_loop" and loop_start is not None and loop_end is not None:
             possible_weapons_list = [
