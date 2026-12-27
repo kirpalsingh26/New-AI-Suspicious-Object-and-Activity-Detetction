@@ -51,6 +51,14 @@ interface DeepState {
   error?: string | null;
 }
 
+function formatDeepAnalysisError(error: unknown, fallback: string): string {
+  const msg = error instanceof Error ? error.message : fallback;
+  if (msg.trim().toLowerCase() === 'not found') {
+    return 'Deep Analysis route is missing on the running backend server (404 Not Found). Restart the backend to load the latest API routes.';
+  }
+  return msg;
+}
+
 export function DeepAnalysisPanel({
   cameraId,
   canEdit,
@@ -69,8 +77,12 @@ export function DeepAnalysisPanel({
     try {
       const res = await apiFetch<DeepState>(`/api/cameras/${cameraId}/deep-analysis`);
       setState(res);
-    } catch {
-      // ignore transient poll failure
+      setErr('');
+    } catch (e) {
+      const msg = formatDeepAnalysisError(e, 'Failed checking Deep Analysis status');
+      if (msg.includes('route is missing') || msg.toLowerCase().includes('camera not found')) {
+        setErr(msg);
+      }
     }
   }, [cameraId]);
 
@@ -94,7 +106,7 @@ export function DeepAnalysisPanel({
       });
       setState(res);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed starting Deep Analysis');
+      setErr(formatDeepAnalysisError(e, 'Failed starting Deep Analysis'));
     } finally {
       setStarting(false);
     }
