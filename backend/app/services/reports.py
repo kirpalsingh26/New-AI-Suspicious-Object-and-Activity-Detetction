@@ -141,10 +141,17 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
     objects_detected = sorted(
         set(t.class_name for t in track_rows) | (set(pipe.seen_object_classes) if pipe else set())
     )
-    possible_weapons = sorted(
-        (set(pipe.seen_weapons) if pipe else set())
-        | {str(e["label"]) for e in timeline_events if "weapon" in e["event_type"].lower()}
-    )
+    weapon_alert_summaries: list[str] = []
+    for e in timeline_events:
+        if "weapon" in e["event_type"].lower():
+            holder = f"holder #{e['track_ids'][0]}" if e["track_ids"] else "unlinked"
+            weapon_alert_summaries.append(f"{e['label']} · {holder} · {e['confidence']:.0%}")
+    live_weapon_summaries: list[str] = []
+    if pipe and getattr(pipe, "seen_weapon_stats", None):
+        for wkey, st in pipe.seen_weapon_stats.items():
+            h_txt = f"holder #{st['holder_id']}" if st.get("holder_id") is not None else "unlinked"
+            live_weapon_summaries.append(f"{wkey} · {h_txt} · max {float(st['confidence']):.0%}")
+    possible_weapons = sorted(set(weapon_alert_summaries) | set(live_weapon_summaries))
 
     by_type = dict(Counter(e["event_type"] for e in timeline_events))
     by_severity = dict(Counter(e["severity"] for e in timeline_events))

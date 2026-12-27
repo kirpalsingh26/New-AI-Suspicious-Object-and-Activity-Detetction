@@ -129,6 +129,7 @@ class CameraPipeline:
         self.seen_track_ids: set[int] = set()
         self.seen_object_classes: set[str] = set()
         self.seen_weapons: set[str] = set()
+        self.seen_weapon_stats: dict[str, dict[str, Any]] = {}
         self._last_seek_epoch: int = 0
         self._zones_cache: list[dict[str, Any]] = []
         self._zones_loaded_at: float = 0.0
@@ -362,7 +363,16 @@ class CameraPipeline:
                 self.seen_track_ids.add(tr.track_id)
                 self.seen_object_classes.add(tr.class_name)
             for wp in weapons:
-                self.seen_weapons.add(f"{wp.class_name} ({wp.group_type})")
+                wkey = f"{wp.class_name} ({wp.group_type})"
+                self.seen_weapons.add(wkey)
+                prev = self.seen_weapon_stats.get(wkey)
+                if prev is None or float(wp.confidence) > float(prev["confidence"]):
+                    self.seen_weapon_stats[wkey] = {
+                        "class_name": wp.class_name,
+                        "group_type": wp.group_type,
+                        "confidence": round(float(wp.confidence), 3),
+                        "holder_id": wp.linked_track_id,
+                    }
 
             # Stamp media timestamp on events so reports can seek straight to each moment
             if pkt.media_time_s is not None:

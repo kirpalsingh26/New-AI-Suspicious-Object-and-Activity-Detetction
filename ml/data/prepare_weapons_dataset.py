@@ -1,15 +1,16 @@
 """Clean, deduplicate, and source-split YOLO weapon datasets for SentinelAI.
 
-Exact 6 target classes:
+Exact 7 target classes:
   0: handgun
   1: long_gun
   2: knife
   3: scissors
   4: bat
-  5: axe
+  5: stick_rod
+  6: axe
 
 Hard negatives (empty .txt labels kept as background-only examples):
-  phone, remote, pen, bottle, umbrella, tool, empty hand
+  phone, remote, wallet, pen, bottle, umbrella, tool, empty hand
 
 Safety / integrity guarantees:
   - Drops corrupt, non-numeric, out-of-range, zero/tiny-area, or unmapped labels.
@@ -45,6 +46,7 @@ TARGET_CLASSES = [
     "knife",
     "scissors",
     "bat",
+    "stick_rod",
     "axe",
 ]
 CLASS_TO_ID = {name: i for i, name in enumerate(TARGET_CLASSES)}
@@ -79,11 +81,26 @@ CLASS_ALIASES: dict[str, str] = {
     "kitchen_knife": "knife",
     "scissors": "scissors",
     "scissor": "scissors",
+    "guns": "handgun",
+    "guns perspective": "handgun",
+    "heavy gun": "long_gun",
+    "heavyweapon": "long_gun",
+    "larga": "long_gun",
+    "long guns": "long_gun",
+    "pistols": "handgun",
+    "knife_deploy": "knife",
+    "knife_weapon": "knife",
     "bat": "bat",
     "baseball bat": "bat",
     "baseball_bat": "bat",
     "cricket bat": "bat",
     "club": "bat",
+    "stick": "stick_rod",
+    "rod": "stick_rod",
+    "stick_rod": "stick_rod",
+    "stick or rod": "stick_rod",
+    "iron_rod": "stick_rod",
+    "pipe": "stick_rod",
     "axe": "axe",
     "ax": "axe",
     "hatchet": "axe",

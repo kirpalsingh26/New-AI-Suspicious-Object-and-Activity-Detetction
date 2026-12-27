@@ -70,6 +70,7 @@ models:
     - remote
     override_min_confidence: 0.45
     override_iou_threshold: 0.35
+    per_class_thresholds: {}
   actions:
     provider: pose_weapon_gru
     model_path: ml/models/action_model.pt
@@ -82,6 +83,7 @@ models:
     - punching
     - slapping
     - kicking
+    - pushing
     - stabbing
     - shooting_pose
     enabled_classes: []

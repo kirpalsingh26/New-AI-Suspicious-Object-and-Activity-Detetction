@@ -27,6 +27,7 @@ WEAPON_TAXONOMY: dict[str, tuple[str, str]] = {
     "axe": ("sharp", "long"),
     "bat": ("blunt", "long"),
     "baseball bat": ("blunt", "long"),
+    "stick_rod": ("blunt", "long"),
     "stick": ("blunt", "long"),
     "rod": ("blunt", "long"),
     "stick or rod": ("blunt", "long"),
@@ -83,6 +84,9 @@ class WeaponDetector(BaseWeaponDetector):
 
         self.coco_proxy_enabled = bool(cfg.get("coco_proxy_enabled", True))
         self.confidence = float(cfg.get("confidence", 0.30))
+        self.per_class_thresholds: dict[str, float] = {
+            str(k).lower(): float(v) for k, v in (cfg.get("per_class_thresholds") or {}).items()
+        }
         self.imgsz = int(cfg.get("imgsz", 640))
         self.hand_crop_enabled = bool(cfg.get("hand_crop_enabled", True))
         self.hand_crop_padding_ratio = float(cfg.get("hand_crop_padding_ratio", 0.25))
@@ -184,9 +188,10 @@ class WeaponDetector(BaseWeaponDetector):
             return out
         ox, oy = offset_xy
         try:
+            min_pred_conf = min([self.confidence] + list(self.per_class_thresholds.values())) if self.per_class_thresholds else self.confidence
             results = model.predict(
                 source=image,
-                conf=self.confidence,
+                conf=max(0.10, min_pred_conf),
                 imgsz=imgsz,
                 device=self.device,
                 verbose=False,
@@ -207,6 +212,9 @@ class WeaponDetector(BaseWeaponDetector):
             info = self._classify_weapon(raw_cls, is_proxy=is_proxy)
             if info:
                 canonical, grp, length = info
+                req_conf = self.per_class_thresholds.get(canonical.lower(), self.confidence)
+                if float(conf) < req_conf:
+                    continue
                 bbox = (float(box[0]) + ox, float(box[1]) + oy, float(box[2]) + ox, float(box[3]) + oy)
                 out.append((bbox, canonical, grp, length, float(conf), src_tag))
         return out

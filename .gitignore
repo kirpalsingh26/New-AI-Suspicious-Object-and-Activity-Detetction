@@ -38,6 +38,7 @@ Dataset/VisDrone/
 ml/runs/
 runs/
 docs/visdrone_samples/
+docs/weapon_samples/
 docs/report_samples/
 
 # macOS

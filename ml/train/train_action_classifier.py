@@ -5,8 +5,9 @@ Target classes (exact order matching backend/app/vision/actions/recognizer.py):
   1: punching
   2: slapping
   3: kicking
-  4: stabbing
-  5: shooting_pose
+  4: pushing
+  5: stabbing
+  6: shooting_pose
 
 Manifest CSV format:
   video_path,label,source_group
@@ -121,7 +122,7 @@ def extract_sequences_from_clip(
             if persons:
                 # Pick primary largest person per frame track history
                 for p in persons:
-                    per_track[p.track_id].append(extract_pose_weapon_features(p, weapons))
+                    per_track[p.track_id].append(extract_pose_weapon_features(p, weapons, all_tracks=persons))
             frame_idx += 1
     finally:
         cap.release()
@@ -219,7 +220,7 @@ def main() -> None:
     weights_arr = np.where(counts_arr > 0, counts_arr.sum() / np.maximum(1.0, len(ACTION_CLASSES) * counts_arr), 0.0)
     class_weights = torch.tensor(weights_arr, dtype=torch.float32, device=device)
 
-    model = PoseWeaponGRU(input_dim=FEATURE_DIM, hidden_dim=48, num_classes=len(ACTION_CLASSES)).to(device)
+    model = PoseWeaponGRU(input_dim=FEATURE_DIM, hidden_dim=64, num_classes=len(ACTION_CLASSES)).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     criterion = nn.CrossEntropyLoss(weight=class_weights)
 
@@ -254,7 +255,7 @@ def main() -> None:
             "classes": ACTION_CLASSES,
             "enabled_classes": enabled_classes,
             "input_dim": FEATURE_DIM,
-            "hidden_dim": 48,
+            "hidden_dim": 64,
             "sequence_length": args.seq_len,
             "clip_counts": dict(clip_counts),
         },

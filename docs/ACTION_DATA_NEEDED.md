@@ -1,54 +1,51 @@
-# Action Model Training Data Needed (`PoseWeaponGRU`)
+# Action Model Training Data Needed (`PoseWeaponGRU` — 7 Classes)
 
-The action classifier (`backend/app/vision/actions/recognizer.py`) is **separate from the weapon object detector** (`ml/models/weapons.pt`). It consumes 16-frame sequences of normalized 17-keypoint COCO pose coordinates **plus** linked weapon flags (`firearm`, `sharp`, `blunt`).
+The action classifier (`backend/app/vision/actions/recognizer.py`) is **separate from the weapon object detector** (`ml/models/weapons.pt`). It runs on **16-frame temporal sequences** of **1- or 2-person normalized pose keypoints** plus linked weapon flags (`firearm`, `sharp`, `blunt`).
 
 ## Why RWF-2000 Cannot Train These Classes
-RWF-2000 only provides **binary** clip labels (`Fight` vs `NonFight`). It does **not** label which specific action happened inside a clip, so it cannot distinguish `punching`, `slapping`, `kicking`, `stabbing`, or `shooting_pose`, nor verify whether a weapon was present (`bare hands` vs armed).
+RWF-2000 only provides **binary** clip labels (`Fight` vs `NonFight`). It does not label which specific action happened inside a clip (`punching`, `slapping`, `kicking`, `pushing`, `stabbing`, `shooting_pose`) nor verify whether a weapon was present (`bare hands` vs armed).
 
-## Current Status of All 6 Classes
-All 6 classes currently have **0 local labelled clips** and are therefore **explicitly disabled** (`enabled_classes: []` in `config/settings.yaml`, `ml/models/action_model.pt` does not exist):
+## Current Status of All 7 Classes
+All 7 classes currently have **0 local labelled clips** and are therefore **explicitly disabled** and reported as **`not trained`** (`enabled_classes: []` in `config/settings.yaml`; `ml/models/action_model.pt` does not exist):
 
-| Class | Local Clips | Status | Weapon Rule |
+| Class | Local Clips | Status | Rule / Guardrail |
 |---|---|---|---|
-| `normal` | 0 | **Disabled** (model untrained) | Baseline negatives (walking, waving, holding phone, bottle, pen, umbrella) |
-| `punching` | 0 | **Disabled** | Labeled **"Possible Punching (bare hands)"** if no weapon linked |
-| `slapping` | 0 | **Disabled** | Labeled **"Possible Slapping (bare hands)"** if no weapon linked |
-| `kicking` | 0 | **Disabled** | Labeled **"Possible Kicking"** |
-| `stabbing` | 0 | **Disabled** | Requires **sharp** weapon linked (`knife` / `scissors` / `axe`) |
-| `shooting_pose` | 0 | **Disabled** | Requires **firearm** linked (`handgun` / `long_gun`) |
+| `normal` | 0 | **not trained** | Negatives: phone use, waving, handshakes, walking, holding a gun at rest |
+| `punching` | 0 | **not trained** | Shown as **"Possible Punching (bare hands)"** when no weapon linked |
+| `slapping` | 0 | **not trained** | Shown as **"Possible Slapping (bare hands)"** when no weapon linked |
+| `kicking` | 0 | **not trained** | Shown as **"Possible Kicking"** |
+| `pushing` | 0 | **not trained** | 2-person pose sequence encouraged; shown as **"Possible Pushing"** |
+| `stabbing` | 0 | **not trained** | Requires **sharp** weapon linked (`knife`, `scissors`, `axe`) |
+| `shooting_pose` | 0 | **not trained** | Requires **firearm** linked **AND** extended aiming arm near shoulder height (**a held gun is NOT `"shooting"`**) |
 
-> All action alerts are prefixed **"Possible ..."** and flagged `is_uncertain=True` for mandatory human review.
+> Every action event is prefixed **"Possible ..."** with `is_uncertain=True` for mandatory human review.
 
-## What to Record (Safe Staged Clips Only)
-Use **toy/replica objects** and **consenting participants** only. Aim for **at least 15–30 short clips (2–5 s each) per class**, across at least **3–5 different subjects / camera angles** so the test split contains truly unseen people:
+## Safe Recording Checklist (Toy Props, No Contact, Consent)
+Record **15–30 short clips (2–5 s each) per class** across **3–5 consenting participants / camera angles** so the test split contains unseen people. **No physical contact.** Use clearly marked **toy/replica props** only.
 
-1. **`normal` (critical for low false alarms):**
-   - Walking, sitting, standing, stretching
-   - **Holding & talking on a cell phone** (near chest, waist, and ear)
-   - Holding a TV remote, pen, bottle, umbrella, empty raised hand
-   - **Waving vigorously**, clapping, handing an object to someone
-2. **`punching` (bare hands):**
-   - Staged air-punch / shadow-box toward a pad or open space, no weapon in hand
-3. **`slapping` (bare hands):**
-   - Staged open-hand sweeping motion from shoulder height, no weapon in hand
-4. **`kicking`:**
-   - Staged front/side kick toward open space or padded target
-5. **`stabbing` (replica sharp object):**
-   - Staged thrusting motion holding a **rubber/plastic training knife**
-6. **`shooting_pose` (replica firearm):**
-   - Staged two-hand/one-hand aiming stance holding a **brightly-marked toy/replica handgun or long gun**
+1. **`normal` (critical for reducing false alarms):**
+   - Holding & talking on a **cell phone** (chest, ear, waist)
+   - **Waving**, **handshakes**, walking, sitting, standing, pointing
+   - Holding a remote, wallet, pen, bottle, umbrella, empty raised hand
+   - **Holding a toy gun down at rest / side** (to reinforce: held gun ≠ shooting!)
+2. **`punching` (bare hands, no contact):** Shadow-punch toward open air or a padded target.
+3. **`slapping` (bare hands, no contact):** Open-hand sweeping gesture stopped well short of the other person.
+4. **`kicking` (no contact):** Front/side kick in open space or toward a padded target.
+5. **`pushing` (2 people, no contact):** Two consenting actors mime pushing motions ~1 m apart with arms extended forward.
+6. **`stabbing` (toy rubber knife, no contact):** Staged thrusting motion in open air holding a plastic/rubber prop knife.
+7. **`shooting_pose` (brightly marked toy gun):** Staged aiming stance with arm extended near shoulder height holding a toy handgun/long gun.
 
-## Manifest CSV Format & Training Command
+## Manifest CSV & Training Command
 Create `Dataset/actions/manifest.csv`:
 ```csv
 video_path,label,source_group
 Dataset/actions/clips/phone_subjA_01.mp4,normal,subjA
-Dataset/actions/clips/wave_subjA_01.mp4,normal,subjA
+Dataset/actions/clips/handshake_subjAB_01.mp4,normal,subjAB
 Dataset/actions/clips/punch_subjA_01.mp4,punching,subjA
-Dataset/actions/clips/slap_subjB_01.mp4,slapping,subjB
+Dataset/actions/clips/push_subjAB_01.mp4,pushing,subjAB
 ```
 
-Then run (automatically disables any class with fewer than 15 clips and saves real per-class P/R/F1 + confusion matrix to `docs/actions_eval.json`):
+Then run (automatically disables classes below `--min-samples-per-class` and writes real per-class P/R/F1 + confusion matrix to `docs/actions_eval.json`):
 ```bash
 .venv/bin/python ml/train/train_action_classifier.py \
   --manifest Dataset/actions/manifest.csv \
