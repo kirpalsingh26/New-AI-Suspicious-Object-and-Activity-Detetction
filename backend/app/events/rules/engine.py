@@ -80,6 +80,7 @@ class RuleEngine:
         zones: list[dict[str, Any]],
         timestamp: float,
         now_dt: datetime | None = None,
+        physical_weapon_map: dict[int, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         cfg = config_manager.get("rules", {}) or {}
         now_dt = now_dt or datetime.fromtimestamp(timestamp)
@@ -447,54 +448,76 @@ class RuleEngine:
                         "timestamp": timestamp,
                     })
 
-        # 7. Weapon detected (show/alert even if unlinked to a hand; multi-frame vote configurable)
+        # 7. Weapon detected (show/alert even if unlinked to a hand; one alert per physical weapon group)
         wcfg = cfg.get("weapon_held", {})
         if wcfg.get("enabled", True):
             req_hits = int(wcfg.get("frames_required", 5))
             require_link = bool(config_manager.get("models.weapons.require_hand_link", False))
             for wp in weapons:
-                if wp.consecutive_hits >= req_hits and (not require_link or wp.linked_track_id is not None):
-                    is_firearm = wp.group_type == "firearm"
-                    sev = str(wcfg.get("firearm_severity", "critical")) if is_firearm else str(wcfg.get("other_severity", "high"))
-                    label = f"Possible Weapon ({wp.class_name})"
-                    if wp.linked_track_id is not None:
-                        link_desc = f"linked to person #{wp.linked_track_id}'s {wp.linked_hand or 'hand'}"
-                        tid_list = [wp.linked_track_id]
+                ep = (physical_weapon_map or {}).get(id(wp))
+                eff_holder = ep["holder_id"] if ep is not None else wp.linked_track_id
+                if wp.consecutive_hits >= req_hits and (not require_link or eff_holder is not None):
+                    if ep is not None:
+                        eff_class = str(ep["type"])
+                        eff_conf = float(ep["best_confidence"])
+                        eff_sev = str(ep["severity"])
+                        eff_review = bool(ep["review_required"])
+                        cooldown_key = f"weapon:{camera_id}:phys-{ep['group_id']}"
+                        group_id = ep["group_id"]
+                    else:
+                        eff_class = wp.class_name
+                        eff_conf = wp.confidence
+                        eff_sev = str(wcfg.get("firearm_severity", "critical")) if wp.group_type == "firearm" else str(wcfg.get("other_severity", "high"))
+                        eff_review = wp.review_required
+                        cooldown_key = f"weapon:{camera_id}:{wp.object_key or wp.object_id or 'untracked'}"
+                        group_id = wp.object_id
+                    label = f"Possible Weapon ({eff_class})"
+                    if eff_holder is not None:
+                        hand_txt = wp.linked_hand or "hand"
+                        link_desc = f"linked to person #{eff_holder}'s {hand_txt}"
+                        tid_list = [eff_holder]
                     else:
                         link_desc = "(not linked to a hand)"
                         tid_list = []
-                    expl = {
+                    expl: dict[str, Any] = {
                         "rule": "weapon_held",
                         "model": wp.source_model,
-                        "weapon_class": wp.class_name,
+                        "weapon_class": eff_class,
+                        "weapon_group_id": group_id,
                         "weapon_object_id": wp.object_id,
                         "weapon_object_key": wp.object_key,
                         "group": wp.group_type,
                         "length_class": wp.length_class,
-                        "confidence": wp.confidence,
+                        "confidence": eff_conf,
+                        "bbox": [round(float(v), 1) for v in wp.bbox] if wp.bbox else None,
                         "class_scores": wp.class_scores,
-                        "review_required": wp.review_required,
-                        "linked_track_id": wp.linked_track_id,
+                        "review_required": eff_review,
+                        "linked_track_id": eff_holder,
                         "linked_hand": wp.linked_hand,
                         "hits": f"{wp.consecutive_hits}/{wp.window_size}",
                         "reason": (
                             f"Unidentified weapon requires human review {link_desc}."
-                            if wp.review_required
-                            else f"Detected {wp.class_name} ({wp.group_type}, {wp.length_class}) {link_desc} in {wp.consecutive_hits}/{wp.window_size} frames."
+                            if eff_review
+                            else f"Detected {eff_class} ({wp.group_type}, {wp.length_class}) {link_desc} in {wp.consecutive_hits}/{wp.window_size} frames."
                         ),
                     }
+                    if ep is not None:
+                        expl["first_seen_s"] = ep.get("first_seen_s")
+                        expl["last_seen_s"] = ep.get("last_seen_s")
+                        expl["detections_count"] = ep.get("detections_count")
+                        expl["vote_totals"] = ep.get("vote_totals")
                     events.append({
                         "camera_id": camera_id,
                         "zone_id": None,
                         "event_type": "weapon_held",
                         "label": label,
-                        "severity": sev,
-                        "confidence": wp.confidence,
+                        "severity": eff_sev,
+                        "confidence": eff_conf,
                         "track_ids": tid_list,
                         "is_uncertain": True,
                         "explanation": expl,
-                        "summary_text": build_summary_text(label, camera_name, None, sev, expl, True),
-                        "cooldown_key": f"weapon:{camera_id}:{wp.object_key or wp.object_id or 'untracked'}",
+                        "summary_text": build_summary_text(label, camera_name, None, eff_sev, expl, True),
+                        "cooldown_key": cooldown_key,
                         "timestamp": timestamp,
                     })
 

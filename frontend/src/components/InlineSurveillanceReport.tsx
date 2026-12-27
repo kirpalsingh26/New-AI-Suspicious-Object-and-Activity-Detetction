@@ -29,6 +29,20 @@ interface ReportEvent {
   } | null;
 }
 
+interface GroupedWeapon {
+  group_id: number;
+  type: string;
+  holder_id: number | null;
+  holder_label: string;
+  first_seen_s: number | null;
+  last_seen_s: number | null;
+  best_confidence: number;
+  detections_count: number;
+  review_required: boolean;
+  severity: string;
+  display_text: string;
+}
+
 interface ReportData {
   header: {
     report_id: string;
@@ -52,6 +66,7 @@ interface ReportData {
     events_by_type: Record<string, number>;
     events_by_severity: Record<string, number>;
     objects_detected: string[];
+    possible_weapons?: GroupedWeapon[];
     possible_weapons_detected: string[];
   };
   events: ReportEvent[];
@@ -289,8 +304,35 @@ export function InlineSurveillanceReport({
                 )}
               </div>
               <div className="space-y-2">
-                <h3 className="text-[14px] font-semibold text-ink">Possible weapons</h3>
-                {report.summary.possible_weapons_detected.length === 0 ? (
+                <h3 className="text-[14px] font-semibold text-ink">
+                  Possible weapons
+                  <span className="text-muted font-normal text-[12.5px]"> (1 entry per physical object)</span>
+                </h3>
+                {report.summary.possible_weapons && report.summary.possible_weapons.length > 0 ? (
+                  <div className="space-y-2">
+                    {report.summary.possible_weapons.map((w) => (
+                      <div
+                        key={w.group_id}
+                        className="border border-line rounded-lg px-3 py-2 bg-subtle/50 flex flex-wrap items-center justify-between gap-2 text-[13px]"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-ink">{w.type}</span>
+                          <Badge tone={w.review_required ? 'high' : w.severity === 'critical' ? 'critical' : 'high'}>
+                            {w.review_required ? 'Review' : w.severity}
+                          </Badge>
+                          <span className="text-muted">{w.holder_label}</span>
+                        </div>
+                        <div className="text-[12.5px] font-mono text-muted">
+                          {w.first_seen_s !== null && w.last_seen_s !== null
+                            ? `${formatTimecode(w.first_seen_s)}–${formatTimecode(w.last_seen_s)}`
+                            : '—'}
+                          {' · '}
+                          <span className="text-ink font-medium">{(w.best_confidence * 100).toFixed(0)}%</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : report.summary.possible_weapons_detected.length === 0 ? (
                   <p className="text-[13px] text-muted">None recorded</p>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">

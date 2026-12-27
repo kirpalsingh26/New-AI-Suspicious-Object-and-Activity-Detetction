@@ -22,6 +22,7 @@ from reportlab.platypus import (
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import Alert, Camera, EventRecord, ModelVersion, TrackRecord
+from app.events.weapon_grouping import group_weapon_detections
 from app.services.pipeline import pipeline_manager
 
 # Warm light palette aligned with the dashboard UI
@@ -119,6 +120,11 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
             "label": ev.label,
             "weapon_object_id": expl.get("weapon_object_id") if ev.event_type == "weapon_held" else None,
             "weapon_object_key": expl.get("weapon_object_key") if ev.event_type == "weapon_held" else None,
+            "weapon_group_id": expl.get("weapon_group_id") if ev.event_type == "weapon_held" else None,
+            "bbox": expl.get("bbox") if ev.event_type == "weapon_held" else None,
+            "first_seen_s": expl.get("first_seen_s") if ev.event_type == "weapon_held" else None,
+            "last_seen_s": expl.get("last_seen_s") if ev.event_type == "weapon_held" else None,
+            "weapon_class": expl.get("weapon_class") if ev.event_type == "weapon_held" else None,
             "track_ids": ev.track_ids_json or [],
             "severity": a.severity,
             "confidence": round(float(ev.confidence), 3),
@@ -143,33 +149,37 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
     objects_detected = sorted(
         set(t.class_name for t in track_rows) | (set(pipe.seen_object_classes) if pipe else set())
     )
-    # One winning answer per object/holder — never show both e.g. 'gun 49%' AND 'knife 29%' for one object
-    winner_by_key: dict[str, tuple[float, str]] = {}
-    for e in timeline_events:
-        if "weapon" in e["event_type"].lower():
-            holder = f"holder #{e['track_ids'][0]}" if e["track_ids"] else "unlinked"
-            object_id = e.get("weapon_object_id")
-            object_key = e.get("weapon_object_key")
-            dedup_key = f"obj:{object_key or object_id}" if (object_key or object_id is not None) else f"holder:{holder}"
-            conf = float(e["confidence"])
-            text = f"{e['label']} · {holder} · {conf:.0%}"
-            prev = winner_by_key.get(dedup_key)
-            if prev is None or conf >= prev[0]:
-                winner_by_key[dedup_key] = (conf, text)
-    if pipe and getattr(pipe, "seen_weapon_stats", None):
-        for wkey, st in pipe.seen_weapon_stats.items():
-            object_id = st.get("object_id")
-            object_key = st.get("object_key")
-            holder_id = st.get("holder_id")
-            h_txt = f"holder #{holder_id}" if holder_id is not None else "unlinked"
-            dedup_key = f"obj:{object_key or object_id}" if (object_key or object_id is not None) else f"holder:{h_txt}"
-            if dedup_key in winner_by_key:
-                continue
-            conf = float(st["confidence"])
-            label = str(st["class_name"])
-            review = " · review required" if st.get("review_required") else ""
-            winner_by_key[dedup_key] = (conf, f"{label} · {h_txt} · {conf:.0%}{review}")
-    possible_weapons = sorted(txt for _, txt in winner_by_key.values())
+    # ONE entry per physical weapon (box overlap + time + confidence-weighted class voting)
+    if pipe and getattr(pipe, "weapon_tracker", None) and pipe.weapon_tracker.episodes:
+        possible_weapons_list = pipe.weapon_tracker.snapshot()
+        # Filter by AB-loop range if active
+        if effective_scope == "ab_loop" and loop_start is not None and loop_end is not None:
+            possible_weapons_list = [
+                w for w in possible_weapons_list
+                if (
+                    w.get("first_seen_s") is not None
+                    and w.get("last_seen_s") is not None
+                    and float(w["last_seen_s"]) >= float(loop_start)
+                    and float(w["first_seen_s"]) <= float(loop_end)
+                )
+            ]
+    else:
+        raw_weapon_items: list[dict[str, Any]] = []
+        for e in timeline_events:
+            if "weapon" in e["event_type"].lower():
+                raw_weapon_items.append({
+                    "class_name": e.get("weapon_class") or e["label"],
+                    "confidence": float(e["confidence"]),
+                    "bbox": e.get("bbox"),
+                    "holder_id": e["track_ids"][0] if e["track_ids"] else None,
+                    "timestamp": datetime.fromisoformat(e["timestamp"]).timestamp(),
+                    "media_time_s": e.get("media_time_s"),
+                    "object_id": e.get("weapon_object_id"),
+                    "object_key": e.get("weapon_object_key"),
+                    "source_model": e.get("rule_or_model"),
+                })
+        possible_weapons_list = group_weapon_detections(raw_weapon_items, max_gap_s=5.0)
+    possible_weapons = [w["display_text"] for w in possible_weapons_list]
 
     by_type = dict(Counter(e["event_type"] for e in timeline_events))
     by_severity = dict(Counter(e["severity"] for e in timeline_events))
@@ -224,6 +234,7 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
             "events_by_severity": by_severity,
             "operator_status_counts": by_status,
             "objects_detected": objects_detected,
+            "possible_weapons": possible_weapons_list,
             "possible_weapons_detected": possible_weapons,
         },
         "events": timeline_events,
@@ -256,6 +267,23 @@ def render_report_csv(report: dict[str, Any]) -> str:
     w.writerow(["# Peak People Count", s["peak_people_count"]])
     w.writerow(["# Total Events", s["total_events"]])
     w.writerow(["# Critical Alerts", s["critical_alerts"]])
+    w.writerow([])
+    w.writerow(["# Possible Weapons (one entry per physical weapon)"])
+    if s.get("possible_weapons"):
+        w.writerow(["group_id", "type", "holder", "first_seen_s", "last_seen_s", "best_confidence", "detections_count", "review_required"])
+        for pw in s["possible_weapons"]:
+            w.writerow([
+                pw["group_id"],
+                pw["type"],
+                pw["holder_label"],
+                pw["first_seen_s"] if pw.get("first_seen_s") is not None else "",
+                pw["last_seen_s"] if pw.get("last_seen_s") is not None else "",
+                pw["best_confidence"],
+                pw["detections_count"],
+                pw["review_required"],
+            ])
+    else:
+        w.writerow(["None recorded"])
     w.writerow([])
     w.writerow([
         "alert_id", "timestamp", "media_time_s", "event_type", "label", "weapon_object_id",
@@ -421,16 +449,46 @@ def render_report_pdf(report: dict[str, Any], _evidence_dir: Any = None) -> byte
         ev_tbl.setStyle(TableStyle(style_cmds))
         story.append(ev_tbl)
 
-    # 3. Detected Objects & Possible Weapons
+    # 3. Detected Objects & Possible Weapons (grouped: 1 entry per physical weapon)
     obj_block: list[Any] = [Paragraph("Detected Objects & Possible Weapons", h2_st)]
     objs_str = ", ".join(s["objects_detected"]) or "None recorded"
-    wpn_str = ", ".join(s["possible_weapons_detected"]) or "None recorded"
     by_type_str = ", ".join(f"{k}: {v}" for k, v in s["events_by_type"].items()) or "None"
     by_sev_str = ", ".join(f"{k.upper()}: {v}" for k, v in s["events_by_severity"].items()) or "None"
     obj_block.append(Paragraph(f"<b>Objects detected:</b> {objs_str}", body_st))
-    obj_block.append(Paragraph(f"<b>Possible weapons:</b> {wpn_str}", body_st))
     obj_block.append(Paragraph(f"<b>Events by type:</b> {by_type_str}", body_st))
     obj_block.append(Paragraph(f"<b>Events by severity:</b> {by_sev_str}", body_st))
+    pw_list = s.get("possible_weapons") or []
+    if pw_list:
+        obj_block.append(Spacer(1, 4))
+        obj_block.append(Paragraph("<b>Possible weapons (one entry per physical object):</b>", body_st))
+        pw_rows = [["Type", "Holder", "First–Last Seen", "Best Conf.", "Status"]]
+        for pw in pw_list:
+            seen_txt = (
+                f"{_fmt_mmss(pw.get('first_seen_s'))} – {_fmt_mmss(pw.get('last_seen_s'))}"
+                if pw.get("first_seen_s") is not None
+                else "—"
+            )
+            pw_rows.append([
+                pw["type"],
+                pw["holder_label"],
+                seen_txt,
+                f"{int(round(float(pw['best_confidence']) * 100))}%",
+                "Review" if pw.get("review_required") else "Grouped",
+            ])
+        pw_tbl = Table(pw_rows, colWidths=[56 * mm, 28 * mm, 44 * mm, 24 * mm, 26 * mm])
+        pw_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), COL_SUBTLE),
+            ("BOX", (0, 0), (-1, -1), 0.5, COL_BORDER),
+            ("INNERGRID", (0, 0), (-1, -1), 0.4, COL_BORDER),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+        ]))
+        obj_block.append(pw_tbl)
+    else:
+        wpn_str = ", ".join(s["possible_weapons_detected"]) or "None recorded"
+        obj_block.append(Paragraph(f"<b>Possible weapons:</b> {wpn_str}", body_st))
     story.append(KeepTogether(obj_block))
 
     # 4. System Information & Limitations

@@ -20,6 +20,7 @@ from app.events.alerts.manager import AlertManager
 from app.events.evidence.manager import EvidenceManager
 from app.events.fusion.engine import SensorFusionEngine
 from app.events.rules.engine import RuleEngine
+from app.events.weapon_grouping import WeaponEpisodeTracker
 from app.events.verifier.gemini_verifier import GeminiVerifier
 from app.services.deep_analysis import DeepVideoAnalyzer
 from app.vision.actions.recognizer import ActionRecognizer
@@ -131,6 +132,7 @@ class CameraPipeline:
         self.seen_object_classes: set[str] = set()
         self.seen_weapons: set[str] = set()
         self.seen_weapon_stats: dict[str, dict[str, Any]] = {}
+        self.weapon_tracker = WeaponEpisodeTracker(max_gap_s=5.0)
         self._last_seek_epoch: int = 0
         self._zones_cache: list[dict[str, Any]] = []
         self._zones_loaded_at: float = 0.0
@@ -389,6 +391,15 @@ class CameraPipeline:
                     [float(len(persons)), float(mean_speed), float(max((p.speed_hps for p in persons), default=0.0)), float(len(weapons)), float(raised_cnt)],
                 )
 
+            # Group weapons by physical object (box overlap + time, 1-to-1 per frame)
+            episode_map = self.weapon_tracker.update(
+                weapons,
+                timestamp=pkt.timestamp,
+                media_time_s=pkt.media_time_s,
+                frame_index=pkt.frame_index,
+            )
+            physical_weapon_map = {id_wp: ep.to_dict() for id_wp, ep in episode_map.items()}
+
             rule_events = self.shared.rules.evaluate(
                 camera_id=self.camera_id,
                 camera_name=self.camera_name,
@@ -398,6 +409,7 @@ class CameraPipeline:
                 weapons=weapons,
                 zones=zones,
                 timestamp=pkt.timestamp,
+                physical_weapon_map=physical_weapon_map,
             )
             all_events = action_events + rule_events
 
@@ -430,21 +442,13 @@ class CameraPipeline:
             for tr in tracks:
                 self.seen_track_ids.add(tr.track_id)
                 self.seen_object_classes.add(tr.class_name)
-            for wp in weapons:
-                # One winner per tracked object / holder — always pair winning class with its own confidence
-                wkey = f"object:{wp.object_id}" if wp.object_id is not None else f"holder:{wp.linked_track_id}"
+            # Sync single-entry-per-physical-weapon stats from episode tracker
+            self.seen_weapon_stats = {}
+            self.seen_weapons = set()
+            for ep_dict in self.weapon_tracker.snapshot():
+                wkey = f"phys:{ep_dict['group_id']}"
                 self.seen_weapons.add(wkey)
-                prev = self.seen_weapon_stats.get(wkey)
-                if prev is None or float(wp.confidence) >= float(prev["confidence"]):
-                    self.seen_weapon_stats[wkey] = {
-                        "object_id": wp.object_id,
-                        "object_key": wp.object_key,
-                        "class_name": wp.class_name,
-                        "group_type": wp.group_type,
-                        "confidence": round(float(wp.confidence), 3),
-                        "holder_id": wp.linked_track_id,
-                        "review_required": wp.review_required,
-                    }
+                self.seen_weapon_stats[wkey] = ep_dict
 
             # Stamp media timestamp on events so reports can seek straight to each moment
             if pkt.media_time_s is not None:
