@@ -502,8 +502,13 @@ class DeepVideoAnalyzer:
                     self.pm.pose.estimate(frame, tracks)
                     self.pm.hands.analyze(frame, tracks, dets)
 
-                    raw_ws: list[Any] = []
-                    self.pm.weapons.detect(frame, dets, tracks, camera_id=camera_id + 100000, raw_out=raw_ws)
+                    raw_ws: list[dict[str, Any]] = []
+                    weapon_dets = self.pm.weapons.detect(frame, dets, tracks, camera_id=camera_id + 100000, raw_out=raw_ws)
+                    holder_by_obj = {
+                        wd.object_id: wd.linked_track_id
+                        for wd in weapon_dets
+                        if wd.object_id is not None
+                    }
 
                     if any(d.class_name.lower() in {"cell phone", "remote"} for d in dets):
                         local_phone_seen = True
@@ -511,16 +516,23 @@ class DeepVideoAnalyzer:
                     # Accumulate full-video weapon votes (bidirectional across earlier & later frames)
                     raw_summary = []
                     for w in raw_ws:
-                        if w.confidence < 0.20:
+                        if isinstance(w, dict):
+                            conf = float(w.get("confidence", 0.0))
+                            cname = str(w.get("canonical_class") or w.get("class_name") or "unknown")
+                            holder_id = holder_by_obj.get(w.get("object_id"))
+                        else:
+                            conf = float(w.confidence)
+                            cname = str(w.class_name)
+                            holder_id = w.linked_track_id
+                        if conf < 0.20:
                             continue
-                        cname = str(w.class_name)
-                        raw_summary.append({"class_name": cname, "confidence": round(float(w.confidence), 3), "holder_id": w.linked_track_id})
-                        entry = local_weapon_votes.setdefault(cname, {"score_sum": 0.0, "max_conf": 0.0, "hits": 0, "holder_id": w.linked_track_id})
-                        entry["score_sum"] += float(w.confidence)
+                        raw_summary.append({"class_name": cname, "confidence": round(conf, 3), "holder_id": holder_id})
+                        entry = local_weapon_votes.setdefault(cname, {"score_sum": 0.0, "max_conf": 0.0, "hits": 0, "holder_id": holder_id})
+                        entry["score_sum"] += conf
                         entry["hits"] += 1
-                        if float(w.confidence) > entry["max_conf"]:
-                            entry["max_conf"] = float(w.confidence)
-                            entry["holder_id"] = w.linked_track_id
+                        if conf > entry["max_conf"]:
+                            entry["max_conf"] = conf
+                            entry["holder_id"] = holder_id
 
                     # Compute max wrist speed for Pass 2 key-moment selection
                     max_hspd = 0.0
