@@ -15,12 +15,78 @@ import {
   TableTd,
   TableTh,
 } from '../components/ui';
-import { hardwarePinPositions } from './hardwarePinPositions';
 
-const SIGNAL = '#B45309';
+const SIGNAL = '#A94F30';
 const NETWORK = '#2563EB';
-const POWER = '#DC2626';
-const GROUND = '#4B5563';
+const CHIP_BG = '#1E1D1B';
+const CHIP_INNER = '#2A2825';
+const CHIP_PIN = '#B8B0A0';
+
+type BlockId =
+  | 'pir'
+  | 'hcsr04'
+  | 'divider'
+  | 'esp32'
+  | 'buzzer'
+  | 'led'
+  | 'wifi'
+  | 'fastapi'
+  | 'camera'
+  | 'dashboard'
+  | 'database';
+
+interface BlockSpec {
+  id: BlockId;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  title: string;
+  photo?: string;
+}
+
+interface WireSpec {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  kind: 'signal' | 'network';
+  label?: string;
+  stage: number; // 0..4 sequential flow order
+  target: BlockId;
+}
+
+const HARDWARE_BLOCKS: Record<BlockId, BlockSpec> = {
+  pir: { id: 'pir', x: 40, y: 40, w: 200, h: 110, title: 'PIR Sensor', photo: '/hardware/pir.jpg' },
+  hcsr04: { id: 'hcsr04', x: 40, y: 220, w: 200, h: 140, title: 'HC-SR04', photo: '/hardware/hcsr04.jpg' },
+  divider: { id: 'divider', x: 300, y: 290, w: 140, h: 70, title: 'Divider' },
+  esp32: { id: 'esp32', x: 510, y: 40, w: 220, h: 320, title: 'ESP32 DevKit', photo: '/hardware/esp32.jpg' },
+  buzzer: { id: 'buzzer', x: 960, y: 40, w: 200, h: 110, title: 'Buzzer', photo: '/hardware/buzzer.jpg' },
+  led: { id: 'led', x: 960, y: 220, w: 200, h: 110, title: 'Status LED', photo: '/hardware/led.jpg' },
+  wifi: { id: 'wifi', x: 530, y: 410, w: 180, h: 70, title: 'Wi-Fi' },
+  fastapi: { id: 'fastapi', x: 520, y: 520, w: 200, h: 80, title: 'FastAPI' },
+  camera: { id: 'camera', x: 240, y: 520, w: 180, h: 80, title: 'Camera' },
+  dashboard: { id: 'dashboard', x: 820, y: 520, w: 180, h: 80, title: 'Dashboard' },
+  database: { id: 'database', x: 530, y: 640, w: 180, h: 60, title: 'Database' },
+};
+
+const HARDWARE_WIRES: WireSpec[] = [
+  { id: 'pir-esp', x1: 240, y1: 95, x2: 510, y2: 95, kind: 'signal', label: 'GPIO27', stage: 0, target: 'esp32' },
+  { id: 'esp-hc-trig', x1: 510, y1: 250, x2: 240, y2: 250, kind: 'signal', label: 'TRIG GPIO25', stage: 0, target: 'hcsr04' },
+  { id: 'hc-div-echo', x1: 240, y1: 325, x2: 300, y2: 325, kind: 'signal', label: 'ECHO 5V', stage: 0, target: 'divider' },
+  { id: 'div-esp', x1: 440, y1: 325, x2: 510, y2: 325, kind: 'signal', label: 'GPIO26', stage: 1, target: 'esp32' },
+  { id: 'esp-buzzer', x1: 730, y1: 95, x2: 960, y2: 95, kind: 'signal', label: 'GPIO32', stage: 2, target: 'buzzer' },
+  { id: 'esp-led', x1: 730, y1: 275, x2: 960, y2: 275, kind: 'signal', label: 'GPIO33 + 220Ω', stage: 2, target: 'led' },
+  { id: 'esp-wifi', x1: 620, y1: 360, x2: 620, y2: 410, kind: 'network', stage: 2, target: 'wifi' },
+  { id: 'wifi-api', x1: 620, y1: 480, x2: 620, y2: 520, kind: 'network', stage: 3, target: 'fastapi' },
+  { id: 'cam-api', x1: 420, y1: 560, x2: 520, y2: 560, kind: 'network', stage: 3, target: 'fastapi' },
+  { id: 'api-dash', x1: 720, y1: 560, x2: 820, y2: 560, kind: 'network', stage: 4, target: 'dashboard' },
+  { id: 'api-db', x1: 620, y1: 600, x2: 620, y2: 640, kind: 'network', stage: 4, target: 'database' },
+];
+
+const ESP_LEFT_PINS = [65, 95, 125, 155, 185, 220, 250, 285, 325];
+const ESP_RIGHT_PINS = [65, 95, 125, 160, 200, 240, 275, 310, 335];
 
 function isTestOrSimulatedSensor(sensor: Sensor | undefined, reading?: SensorReading): boolean {
   return Boolean(
@@ -46,175 +112,556 @@ function formatIST(value?: string | null): string {
   }).format(date)} IST`;
 }
 
-function BlockIcon({ kind }: { kind: 'pir' | 'distance' | 'esp' | 'wifi' | 'buzzer' | 'led' | 'api' | 'database' | 'dashboard' | 'camera' | 'divider' }) {
-  if (kind === 'pir') return <g><path d="M-13 10 C-13 0,-7-8,0-8 C7-8,13 0,13 10" fill="none" stroke="currentColor" strokeWidth="2"/><circle cx="0" cy="5" r="3" fill="currentColor"/><path d="M-18-8 C-23-13,-23-18,-18-23 M18-8 C23-13,23-18,18-23" fill="none" stroke="currentColor" strokeWidth="2"/></g>;
-  if (kind === 'distance') return <g><rect x="-16" y="-10" width="32" height="20" rx="4" fill="none" stroke="currentColor" strokeWidth="2"/><circle cx="-8" cy="1" r="3" fill="currentColor"/><circle cx="8" cy="1" r="3" fill="currentColor"/><path d="M-12-14 H12" stroke="currentColor" strokeWidth="2"/></g>;
-  if (kind === 'esp') return <g><rect x="-20" y="-16" width="40" height="32" rx="4" fill="none" stroke="currentColor" strokeWidth="2"/><rect x="-10" y="-7" width="20" height="14" rx="2" fill="currentColor" opacity=".12"/><path d="M-20-10 H-27 M-20-3 H-27 M-20 4 H-27 M-20 11 H-27 M20-10 H27 M20-3 H27 M20 4 H27 M20 11 H27" stroke="currentColor" strokeWidth="2"/></g>;
-  if (kind === 'wifi') return <g><path d="M-18 6 C-7-5,7-5,18 6 M-12 12 C-4 4,4 4,12 12 M-6 18 C-2 14,2 14,6 18" fill="none" stroke="currentColor" strokeWidth="2"/><circle cx="0" cy="23" r="2" fill="currentColor"/></g>;
-  if (kind === 'buzzer') return <g><circle r="15" fill="none" stroke="currentColor" strokeWidth="2"/><circle r="5" fill="currentColor"/><path d="M-10-13 L-15-18 M10-13 L15-18" stroke="currentColor" strokeWidth="2"/></g>;
-  if (kind === 'led') return <g><circle r="11" fill="none" stroke="currentColor" strokeWidth="2"/><path d="M-4 12 V20 M4 12 V20 M-12-8 L-18-14 M12-8 L18-14" stroke="currentColor" strokeWidth="2"/></g>;
-  if (kind === 'api') return <g><ellipse cx="0" cy="-12" rx="16" ry="7" fill="none" stroke="currentColor" strokeWidth="2"/><path d="M-16-12 V12 C-16 20,16 20,16 12 V-12 M-16 0 C-16 8,16 8,16 0" fill="none" stroke="currentColor" strokeWidth="2"/></g>;
-  if (kind === 'database') return <g><ellipse cx="0" cy="-14" rx="17" ry="7" fill="none" stroke="currentColor" strokeWidth="2"/><path d="M-17-14 V14 C-17 22,17 22,17 14 V-14 M-17 0 C-17 8,17 8,17 0" fill="none" stroke="currentColor" strokeWidth="2"/></g>;
-  if (kind === 'dashboard') return <g><rect x="-18" y="-13" width="36" height="26" rx="3" fill="none" stroke="currentColor" strokeWidth="2"/><path d="M-8 18 H8 M0 13 V18" stroke="currentColor" strokeWidth="2"/></g>;
-  if (kind === 'camera') return <g><rect x="-19" y="-10" width="30" height="20" rx="3" fill="none" stroke="currentColor" strokeWidth="2"/><path d="M11-6 L20-12 V12 L11 6" fill="none" stroke="currentColor" strokeWidth="2"/><circle cx="-5" cy="0" r="6" fill="none" stroke="currentColor" strokeWidth="2"/></g>;
-  return <g><rect x="-16" y="-12" width="32" height="24" rx="3" fill="none" stroke="currentColor" strokeWidth="2"/><text x="0" y="4" textAnchor="middle" fill="currentColor" fontSize="10" fontWeight="700">1k</text><path d="M-16 0 H-24 M16 0 H24" stroke="currentColor" strokeWidth="2"/></g>;
-}
-
-function DiagramBlock({
-  x, y, w, h, title, subtitle, kind, active = false, accent,
-}: {
-  x: number; y: number; w: number; h: number; title: string; subtitle: string;
-  kind: Parameters<typeof BlockIcon>[0]['kind']; active?: boolean; accent?: string;
-}) {
-  return (
-    <g className={active ? 'active-block' : ''}>
-      <rect x={x} y={y} width={w} height={h} rx={12} fill="#FFFFFF" stroke={active ? (accent || '#3F6B4F') : '#D6D0C4'} strokeWidth={active ? 2.5 : 1.5} />
-      <g transform={`translate(${x + 24},${y + 25})`} style={{ color: active ? (accent || '#3F6B4F') : '#6B675E' }}>
-        <BlockIcon kind={kind} />
-      </g>
-      <text x={x + w / 2} y={y + 55} textAnchor="middle" fill="#2B2A27" fontSize="11.5" fontWeight="700">{title}</text>
-      <text x={x + w / 2} y={y + 72} textAnchor="middle" fill="#6B675E" fontSize="9.5">{subtitle}</text>
-    </g>
-  );
-}
-
-function RightAngleWire({
-  d, color, label, active, labelX, labelY,
-}: {
-  d: string; color: string; label?: string; active: boolean; labelX?: number; labelY?: number;
-}) {
-  return (
-    <g>
-      <path className="diagram-wire" d={d} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      {label && labelX != null && labelY != null && (
-        <text x={labelX} y={labelY} fill="#6B675E" fontSize="8.5" fontWeight="600">{label}</text>
-      )}
-      {active && <circle r="4" fill={color} stroke="#FFFFFF" strokeWidth="1.2"><animateMotion dur="1.1s" repeatCount="1" path={d}/></circle>}
-    </g>
-  );
+/** Clean 24x24 line icons strictly bounded inside [0..24, 0..24]. */
+function HardwareIcon24({ id, color }: { id: BlockId; color: string }) {
+  const props = { fill: 'none', stroke: color, strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+  switch (id) {
+    case 'pir':
+      return (
+        <g {...props}>
+          <path d="M5 17a7 7 0 0 1 14 0" />
+          <line x1="3" y1="17" x2="21" y2="17" />
+          <circle cx="12" cy="14" r="1.5" fill={color} stroke="none" />
+          <path d="M6.5 7.5a8 8 0 0 1 11 0" />
+          <path d="M9 10a4.5 4.5 0 0 1 6 0" />
+        </g>
+      );
+    case 'hcsr04':
+      return (
+        <g {...props}>
+          <rect x="2" y="6" width="20" height="12" rx="2.5" />
+          <circle cx="7.5" cy="12" r="3" />
+          <circle cx="16.5" cy="12" r="3" />
+          <path d="M9 3h6" />
+        </g>
+      );
+    case 'divider':
+      return (
+        <g {...props}>
+          <path d="M2 12h3l1.5-3.5 3 7 3-7 3 7 1.5-3.5H22" />
+          <line x1="12" y1="18" x2="12" y2="21" />
+          <line x1="9" y1="21" x2="15" y2="21" />
+        </g>
+      );
+    case 'esp32':
+      return (
+        <g {...props}>
+          <rect x="6" y="6" width="12" height="12" rx="2" />
+          <rect x="9.5" y="9.5" width="5" height="5" rx="0.8" />
+          <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
+        </g>
+      );
+    case 'buzzer':
+      return (
+        <g {...props}>
+          <circle cx="12" cy="12" r="8" />
+          <circle cx="12" cy="12" r="3" />
+          <circle cx="12" cy="12" r="1" fill={color} stroke="none" />
+        </g>
+      );
+    case 'led':
+      return (
+        <g {...props}>
+          <path d="M9 15a5 5 0 1 1 6 0v2H9z" />
+          <line x1="10" y1="17" x2="10" y2="21" />
+          <line x1="14" y1="17" x2="14" y2="21" />
+          <path d="M12 2v1.5M4.5 9.5H6M18 9.5h1.5" />
+        </g>
+      );
+    case 'wifi':
+      return (
+        <g {...props}>
+          <path d="M2.5 9.5a14 14 0 0 1 19 0" />
+          <path d="M6 13a9 9 0 0 1 12 0" />
+          <path d="M9.5 16.5a4 4 0 0 1 5 0" />
+          <circle cx="12" cy="19.5" r="1" fill={color} stroke="none" />
+        </g>
+      );
+    case 'fastapi':
+      return (
+        <g {...props}>
+          <polygon points="13 2 5 13 11.5 13 10.5 22 19 10.5 12.5 10.5 13 2" />
+        </g>
+      );
+    case 'camera':
+      return (
+        <g {...props}>
+          <rect x="2" y="6.5" width="14" height="11" rx="2" />
+          <polygon points="16 10 22 6.5 22 17.5 16 14 16 10" />
+          <circle cx="9" cy="12" r="2.6" />
+        </g>
+      );
+    case 'dashboard':
+      return (
+        <g {...props}>
+          <rect x="3" y="4" width="18" height="13" rx="2" />
+          <line x1="8" y1="20" x2="16" y2="20" />
+          <line x1="12" y1="17" x2="12" y2="20" />
+          <path d="M7 13l3-3 2.5 2 4-4.5" />
+        </g>
+      );
+    case 'database':
+      return (
+        <g {...props}>
+          <ellipse cx="12" cy="6" rx="7.5" ry="3" />
+          <path d="M4.5 6v12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6" />
+          <path d="M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3" />
+        </g>
+      );
+  }
 }
 
 function HardwareBlockDiagram({
-  latestReading, latestSensor, active, demo, reducedMotion, showPower,
+  latestReading,
+  latestSensor,
+  active,
+  demo,
+  reducedMotion,
+  mode,
 }: {
-  latestReading: SensorReading | null; latestSensor?: Sensor; active: boolean; demo: boolean;
-  reducedMotion: boolean; showPower: boolean;
+  latestReading: SensorReading | null;
+  latestSensor?: Sensor;
+  active: boolean;
+  demo: boolean;
+  reducedMotion: boolean;
+  mode: 'diagram' | 'real';
 }) {
+  const [missingPhotos, setMissingPhotos] = useState<Record<string, boolean>>({});
+  const [stage, setStage] = useState<number>(-1);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
   const offline = !latestSensor || latestSensor.status !== 'online';
   const simulated = isTestOrSimulatedSensor(latestSensor, latestReading ?? undefined);
-  const dotColor = simulated ? '#B45309' : '#3F6B4F';
-  const motionFlow = active && !offline;
-  const demoFlow = demo && !reducedMotion;
-  const flowActive = motionFlow || demoFlow;
+  const motionNow = Boolean(!offline && latestReading?.motion_detected);
+  const distanceVal = !offline && latestReading?.distance_cm != null ? `${latestReading.distance_cm.toFixed(1)} cm` : '—';
+  const runningFlow = (demo || (active && !offline)) && !reducedMotion;
 
-  const motionText = offline
-    ? 'Last reading: none'
-    : latestReading
-      ? `PIR ${latestReading.motion_detected ? 'detected' : 'clear'}`
-      : 'Waiting';
-  const distanceText = offline
-    ? `Last reading${latestReading ? ` · ${formatIST(latestReading.timestamp)}` : ' · never'}`
-    : latestReading?.distance_cm != null
-      ? `${latestReading.distance_cm.toFixed(1)} cm`
-      : 'Distance —';
+  // Step through stages 0 -> 1 -> 2 -> 3 -> 4 so dots travel sequentially in order
+  useEffect(() => {
+    if (!runningFlow) {
+      setStage(-1);
+      return;
+    }
+    let current = 0;
+    setStage(0);
+    const id = window.setInterval(() => {
+      current = demo ? (current + 1) % 6 : current + 1;
+      if (!demo && current > 5) {
+        setStage(-1);
+        window.clearInterval(id);
+        return;
+      }
+      setStage(current);
+    }, 520);
+    return () => window.clearInterval(id);
+  }, [runningFlow, demo]);
+
+  const realTriggeredBuzzer = Boolean(
+    !offline && latestReading?.motion_detected && latestReading.distance_cm != null && latestReading.distance_cm < 120,
+  );
+  const realTriggeredLed = Boolean(
+    !offline && latestReading && (latestReading.motion_detected || (latestReading.distance_cm != null && latestReading.distance_cm < 120)),
+  );
+  const buzzerTriggered = (demo && stage >= 2 && stage <= 4) || (active && realTriggeredBuzzer);
+  const ledTriggered = (demo && stage >= 2 && stage <= 4) || (active && realTriggeredLed);
+
+  const values: Record<BlockId, string> = {
+    pir: offline ? 'Offline' : motionNow ? 'Motion detected' : 'Clear',
+    hcsr04: offline ? 'Offline' : distanceVal,
+    divider: '1k/2k · 3.3V',
+    esp32: demo ? 'Demo flow' : offline ? 'Offline' : simulated ? 'Simulated' : 'Online · real',
+    buzzer: buzzerTriggered ? 'Triggered' : 'Standby',
+    led: ledTriggered ? 'Active' : 'Standby',
+    wifi: demo ? 'Demo stream' : offline ? 'Disconnected' : 'HTTP / MQTT',
+    fastapi: '/api/sensors',
+    camera: 'Live video',
+    dashboard: 'Live UI',
+    database: 'SQLite',
+  };
+
+  const isReceiving = (id: BlockId) => {
+    if (stage < 0 || reducedMotion) return false;
+    return HARDWARE_WIRES.some((w) => w.target === id && w.stage === stage);
+  };
+
+  const showPhotoFor = (spec: BlockSpec) => {
+    if (mode !== 'real' || !spec.photo || missingPhotos[spec.id]) return false;
+    return true;
+  };
 
   return (
-    <svg viewBox="0 0 980 520" role="img" aria-label="ESP32 hardware connection block diagram" className="w-full h-auto min-w-[760px]">
+    <svg
+      viewBox="0 0 1200 720"
+      width="100%"
+      role="img"
+      aria-label={mode === 'real' ? 'Real hardware connection diagram' : 'Hardware block diagram'}
+      className="block w-full h-auto"
+    >
       <defs>
-        <marker id="signal-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill={SIGNAL}/></marker>
-        <marker id="network-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill={NETWORK}/></marker>
+        <filter id="hwd-shadow" x="-8%" y="-8%" width="116%" height="124%">
+          <feDropShadow dx="0" dy="3" stdDeviation="6" floodColor="#2B2A27" floodOpacity="0.08" />
+        </filter>
+        <filter id="hwd-dot-glow-signal" x="-120%" y="-120%" width="340%" height="340%">
+          <feGaussianBlur stdDeviation="3.5" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <filter id="hwd-dot-glow-net" x="-120%" y="-120%" width="340%" height="340%">
+          <feGaussianBlur stdDeviation="3.5" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <filter id="hwd-led-glow" x="-80%" y="-80%" width="260%" height="260%">
+          <feGaussianBlur stdDeviation="9" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <marker id="hwd-arrow-signal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M 0 1 L 9 5 L 0 9 z" fill={SIGNAL} />
+        </marker>
+        <marker id="hwd-arrow-net" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M 0 1 L 9 5 L 0 9 z" fill={NETWORK} />
+        </marker>
+        {(Object.values(HARDWARE_BLOCKS) as BlockSpec[]).map((b) => (
+          <clipPath key={`clip-${b.id}`} id={`hwd-clip-${b.id}`}>
+            <rect x={b.x + 10} y={b.y + 8} width={b.w - 20} height={Math.max(40, b.h - (b.id === 'esp32' ? 56 : 48))} rx="10" />
+          </clipPath>
+        ))}
       </defs>
 
-      <DiagramBlock x={30} y={75} w={150} h={90} title="PIR sensor" subtitle={motionText} kind="pir" active={flowActive && Boolean(latestReading?.motion_detected)} accent="#B45309"/>
-      <DiagramBlock x={30} y={205} w={150} h={90} title="HC-SR04" subtitle={distanceText} kind="distance" active={flowActive && Boolean(latestReading?.distance_cm != null)} accent="#3F6B4F"/>
-      <DiagramBlock x={340} y={115} w={190} h={180} title="ESP32 DevKit v1" subtitle={offline ? 'Offline' : simulated ? 'Test / simulated' : 'Real hardware'} kind="esp" active={flowActive} accent={dotColor}/>
-      <DiagramBlock x={650} y={75} w={150} h={90} title="Buzzer" subtitle="GPIO32 → +" kind="buzzer" active={flowActive && Boolean(latestReading?.motion_detected && latestReading.distance_cm != null && latestReading.distance_cm < 120)} accent="#B45309"/>
-      <DiagramBlock x={650} y={205} w={150} h={90} title="LED" subtitle="GPIO33 → 220Ω" kind="led" active={flowActive && Boolean(latestReading && (latestReading.motion_detected || (latestReading.distance_cm != null && latestReading.distance_cm < 120)))} accent="#3F6B4F"/>
-      <DiagramBlock x={210} y={205} w={100} h={70} title="1k / 2k divider" subtitle="5V → 3.3V" kind="divider"/>
+      <style>{`
+        .hwd-wire-draw {
+          stroke-dasharray: 360;
+          stroke-dashoffset: 360;
+          animation: hwd-draw 850ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        @keyframes hwd-draw {
+          to { stroke-dashoffset: 0; }
+        }
+        .hwd-pulse {
+          animation: hwd-pulse-kf 520ms ease-out;
+          transform-box: fill-box;
+          transform-origin: center;
+        }
+        @keyframes hwd-pulse-kf {
+          0% { transform: scale(1); }
+          40% { transform: scale(1.022); }
+          100% { transform: scale(1); }
+        }
+        .hwd-ring {
+          transform-box: fill-box;
+          transform-origin: center;
+          animation: hwd-ring-kf 1100ms ease-out infinite;
+        }
+        @keyframes hwd-ring-kf {
+          0% { transform: scale(0.95); opacity: 0.7; }
+          100% { transform: scale(1.32); opacity: 0; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .hwd-wire-draw { stroke-dasharray: none; stroke-dashoffset: 0; animation: none; }
+          .hwd-pulse, .hwd-ring { animation: none; }
+        }
+      `}</style>
 
-      <DiagramBlock x={180} y={390} w={130} h={82} title="Wi-Fi" subtitle="HTTP / MQTT" kind="wifi" active={flowActive} accent={dotColor}/>
-      <DiagramBlock x={350} y={390} w={150} h={82} title="FastAPI" subtitle="/api/sensors" kind="api" active={flowActive} accent={dotColor}/>
-      <DiagramBlock x={545} y={390} w={130} h={82} title="Database" subtitle="Sensor readings" kind="database"/>
-      <DiagramBlock x={715} y={390} w={130} h={82} title="Dashboard" subtitle="IST timestamps" kind="dashboard"/>
-      <DiagramBlock x={890} y={390} w={70} h={82} title="Camera" subtitle="→ API" kind="camera"/>
+      {/* Subtle background grid inside SVG canvas */}
+      <rect x="0" y="0" width="1200" height="720" fill="#FAF9F5" rx="12" />
 
-      <RightAngleWire d="M180 120 H250 V150 H340" color={SIGNAL} label="PIR OUT / GPIO27" active={flowActive} labelX={184} labelY={112}/>
-      <RightAngleWire d="M180 250 H210" color={SIGNAL} label="ECHO 5V" active={flowActive} labelX={182} labelY={242}/>
-      <RightAngleWire d="M310 240 H340" color={SIGNAL} label="GPIO26" active={flowActive} labelX={312} labelY={232}/>
-      <RightAngleWire d="M340 215 H310 V250 H180" color={SIGNAL} label="TRIG / GPIO25" active={flowActive} labelX={250} labelY={205}/>
-      <RightAngleWire d="M530 150 H590 V120 H650" color={SIGNAL} label="GPIO32" active={flowActive} labelX={542} labelY={142}/>
-      <RightAngleWire d="M530 215 H590 V250 H650" color={SIGNAL} label="GPIO33 / 220Ω" active={flowActive} labelX={542} labelY={207}/>
+      {/* Straight wires with arrowheads + centered labels */}
+      {HARDWARE_WIRES.map((w, idx) => {
+        const stroke = w.kind === 'signal' ? SIGNAL : NETWORK;
+        const markerEnd = w.kind === 'signal' ? 'url(#hwd-arrow-signal)' : 'url(#hwd-arrow-net)';
+        const glow = w.kind === 'signal' ? 'url(#hwd-dot-glow-signal)' : 'url(#hwd-dot-glow-net)';
+        const mx = (w.x1 + w.x2) / 2;
+        const my = (w.y1 + w.y2) / 2;
+        const wireActive = stage === w.stage && !reducedMotion;
+        const pathD = `M ${w.x1} ${w.y1} L ${w.x2} ${w.y2}`;
+        const labelW = w.label ? Math.max(40, w.label.length * 5.8 + 8) : 0;
 
-      <RightAngleWire d="M430 295 V345 H245 V390" color={NETWORK} label="Wi-Fi" active={flowActive} labelX={350} labelY={338}/>
-      <RightAngleWire d="M310 431 H350" color={NETWORK} label="HTTP / MQTT" active={flowActive} labelX={316} labelY={423}/>
-      <RightAngleWire d="M500 431 H545" color={NETWORK} label="ORM" active={flowActive} labelX={506} labelY={423}/>
-      <RightAngleWire d="M675 431 H715" color={NETWORK} label="API data" active={flowActive} labelX={678} labelY={423}/>
-      <RightAngleWire d="M890 431 H845" color={NETWORK} label="video" active={flowActive} labelX={850} labelY={423}/>
-
-      {showPower && (
-        <g>
-          <RightAngleWire d="M340 270 H300 V180 H180" color={POWER} label="VIN 5V" active={false} labelX={294} labelY={172}/>
-          <RightAngleWire d="M340 290 H290 V330 H180" color={GROUND} label="GND" active={false} labelX={286} labelY={322}/>
-        </g>
-      )}
-
-      <g transform="translate(30,475)">
-        <text x="0" y="0" fill="#6B675E" fontSize="9.5" fontWeight="700">Legend</text>
-        <path d="M68 4 H108" stroke={SIGNAL} strokeWidth="3"/><text x="114" y="8" fill="#6B675E" fontSize="9">Signal</text>
-        <path d="M168 4 H208" stroke={NETWORK} strokeWidth="3"/><text x="214" y="8" fill="#6B675E" fontSize="9">Network</text>
-        {showPower && <>
-          <path d="M278 4 H318" stroke={POWER} strokeWidth="3"/><text x="324" y="8" fill="#6B675E" fontSize="9">Power</text>
-          <path d="M378 4 H418" stroke={GROUND} strokeWidth="3"/><text x="424" y="8" fill="#6B675E" fontSize="9">Ground</text>
-        </>}
-      </g>
-    </svg>
-  );
-}
-
-function RealHardwareView({
-  active, demo, reducedMotion, latestSensor,
-}: {
-  active: boolean; demo: boolean; reducedMotion: boolean; latestSensor?: Sensor;
-}) {
-  const [missing, setMissing] = useState<Record<string, boolean>>({});
-  const simulated = isTestOrSimulatedSensor(latestSensor);
-  const dotColor = simulated ? '#B45309' : '#3F6B4F';
-
-  const cards: Array<{ key: string; x: number; y: number; w: number }> = [
-    { key: 'pir', x: 20, y: 150, w: 180 },
-    { key: 'hcsr04', x: 220, y: 150, w: 180 },
-    { key: 'esp32', x: 430, y: 100, w: 240 },
-    { key: 'buzzer', x: 710, y: 115, w: 130 },
-    { key: 'led', x: 850, y: 115, w: 130 },
-  ];
-
-  return (
-    <svg viewBox="0 0 1000 500" role="img" aria-label="Real hardware photo view" className="w-full h-auto min-w-[760px]">
-      {cards.map(({ key, x, y, w }) => {
-        const item = hardwarePinPositions[key];
         return (
-          <g key={key}>
-            <rect x={x} y={y} width={w} height={240} rx={12} fill="#FFFFFF" stroke="#D6D0C4" strokeWidth="1.5"/>
-            {missing[key] ? (
+          <g key={w.id}>
+            <line
+              x1={w.x1}
+              y1={w.y1}
+              x2={w.x2}
+              y2={w.y2}
+              stroke={stroke}
+              strokeWidth={wireActive ? 3 : 2.2}
+              strokeLinecap="round"
+              markerEnd={markerEnd}
+              className={mounted && !reducedMotion ? 'hwd-wire-draw' : undefined}
+              style={!reducedMotion ? { animationDelay: `${idx * 45}ms` } : undefined}
+            />
+            {w.label && (
               <g>
-                <rect x={x + 10} y={y + 10} width={w - 20} height={180} rx={8} fill="#F6F4EE" stroke="#D6D0C4" strokeDasharray="5 5"/>
-                <text x={x + w / 2} y={y + 95} textAnchor="middle" fill="#6B675E" fontSize="12" fontWeight="700">{item.label}</text>
-                <text x={x + w / 2} y={y + 115} textAnchor="middle" fill="#9A9487" fontSize="10">Photo missing</text>
+                <rect
+                  x={mx - labelW / 2}
+                  y={my - 23}
+                  width={labelW}
+                  height={16}
+                  rx="8"
+                  fill="#FAF9F5"
+                />
+                <text
+                  x={mx}
+                  y={my - 11}
+                  textAnchor="middle"
+                  fill={stroke}
+                  fontSize="9.5"
+                  fontWeight="600"
+                  fontFamily="Inter, system-ui, sans-serif"
+                >
+                  {w.label}
+                </text>
               </g>
-            ) : (
-              <image href={item.photo} x={x + 10} y={y + 10} width={w - 20} height={180} preserveAspectRatio="xMidYMid meet"
-                onError={() => setMissing((state) => ({ ...state, [key]: true }))}/>
             )}
-            <text x={x + w / 2} y={y + 220} textAnchor="middle" fill="#2B2A27" fontSize="11" fontWeight="700">{item.label}</text>
+            {wireActive && (
+              <circle r="5" fill={stroke} stroke="#FFFFFF" strokeWidth="1.5" filter={glow}>
+                <animateMotion dur="0.5s" repeatCount="1" fill="freeze" path={pathD} />
+              </circle>
+            )}
           </g>
         );
       })}
-      {Object.entries(hardwarePinPositions).map(([key, item]) => (
-        <circle key={`pin-${key}`} cx={item.pinX} cy={item.pinY} r="5" fill={dotColor} stroke="#FFFFFF" strokeWidth="2"/>
-      ))}
-      <path className="diagram-wire" d="M200 270 H220 M400 270 H430 M670 270 H710 M840 270 H850" fill="none" stroke={SIGNAL} strokeWidth="2"/>
-      {active && !demo && !reducedMotion && <circle r="4" fill={dotColor}><animateMotion dur="1.2s" repeatCount="1" path="M200 270 H220 M400 270 H430 M670 270 H710 M840 270 H850"/></circle>}
-      {demo && !reducedMotion && <circle r="4" fill="#B45309"><animateMotion dur="1.2s" repeatCount="1" path="M200 270 H220 M400 270 H430 M670 270 H710 M840 270 H850"/></circle>}
+
+      {/* 11 Blocks at exact required coordinates */}
+      {(Object.values(HARDWARE_BLOCKS) as BlockSpec[]).map((b) => {
+        const isEsp = b.id === 'esp32';
+        const isSignalBlock = b.id === 'pir' || b.id === 'hcsr04' || b.id === 'divider' || b.id === 'buzzer' || b.id === 'led';
+        const pulse = isReceiving(b.id);
+        const accentColor = isEsp ? '#E6E2D8' : isSignalBlock ? SIGNAL : NETWORK;
+        const borderColor = pulse
+          ? isSignalBlock
+            ? SIGNAL
+            : NETWORK
+          : b.id === 'buzzer' && buzzerTriggered
+            ? SIGNAL
+            : b.id === 'led' && ledTriggered
+              ? '#D97706'
+              : isEsp
+                ? '#1E1D1B'
+                : '#E6E2D8';
+        const hasPhoto = showPhotoFor(b);
+        const cx = b.x + b.w / 2;
+        const cy = b.y + b.h / 2;
+        const compactRow = b.h <= 80 && !hasPhoto;
+
+        return (
+          <g key={b.id} className={pulse ? 'hwd-pulse' : undefined}>
+            {/* Triggered Buzzer sound rings */}
+            {b.id === 'buzzer' && buzzerTriggered && (
+              <>
+                <rect
+                  x={b.x - 4}
+                  y={b.y - 4}
+                  width={b.w + 8}
+                  height={b.h + 8}
+                  rx="20"
+                  fill="none"
+                  stroke={SIGNAL}
+                  strokeWidth="2"
+                  className={!reducedMotion ? 'hwd-ring' : undefined}
+                />
+                <rect
+                  x={b.x - 10}
+                  y={b.y - 10}
+                  width={b.w + 20}
+                  height={b.h + 20}
+                  rx="24"
+                  fill="none"
+                  stroke={SIGNAL}
+                  strokeWidth="1.5"
+                  opacity={reducedMotion ? 0.45 : undefined}
+                  className={!reducedMotion ? 'hwd-ring' : undefined}
+                  style={!reducedMotion ? { animationDelay: '350ms' } : undefined}
+                />
+              </>
+            )}
+
+            {/* Triggered LED warm glow halo */}
+            {b.id === 'led' && ledTriggered && (
+              <rect
+                x={b.x - 3}
+                y={b.y - 3}
+                width={b.w + 6}
+                height={b.h + 6}
+                rx="19"
+                fill="#F59E0B"
+                fillOpacity="0.22"
+                filter="url(#hwd-led-glow)"
+              />
+            )}
+
+            {/* Main card surface */}
+            <rect
+              x={b.x}
+              y={b.y}
+              width={b.w}
+              height={b.h}
+              rx="16"
+              fill={isEsp ? CHIP_BG : '#FFFFFF'}
+              stroke={borderColor}
+              strokeWidth={pulse || (b.id === 'buzzer' && buzzerTriggered) || (b.id === 'led' && ledTriggered) ? 2.4 : 1.4}
+              filter="url(#hwd-shadow)"
+            />
+
+            {/* ESP32 dark chip inner frame + side pins */}
+            {isEsp && (
+              <g>
+                <rect
+                  x={b.x + 14}
+                  y={b.y + 14}
+                  width={b.w - 28}
+                  height={b.h - 28}
+                  rx="10"
+                  fill={CHIP_INNER}
+                  stroke="#3E3B36"
+                  strokeWidth="1"
+                />
+                {ESP_LEFT_PINS.map((py) => (
+                  <g key={`lp-${py}`}>
+                    <rect x={b.x - 6} y={py - 3} width="10" height="6" rx="1.5" fill={py === 95 || py === 250 || py === 325 ? SIGNAL : CHIP_PIN} />
+                  </g>
+                ))}
+                {ESP_RIGHT_PINS.map((py) => (
+                  <g key={`rp-${py}`}>
+                    <rect x={b.x + b.w - 4} y={py - 3} width="10" height="6" rx="1.5" fill={py === 95 || py === 275 ? SIGNAL : CHIP_PIN} />
+                  </g>
+                ))}
+                {/* Bottom USB notch */}
+                <rect x={cx - 22} y={b.y + b.h - 10} width="44" height="10" rx="3" fill="#504C45" />
+              </g>
+            )}
+
+            {/* Content: photo mode (when image exists) OR crisp 24px icon + title + one value line */}
+            {hasPhoto ? (
+              <g>
+                <rect
+                  x={b.x + 10}
+                  y={b.y + 8}
+                  width={b.w - 20}
+                  height={Math.max(40, b.h - (isEsp ? 56 : 48))}
+                  rx="10"
+                  fill={isEsp ? '#2A2825' : '#F6F4EE'}
+                />
+                <image
+                  href={b.photo}
+                  x={b.x + 10}
+                  y={b.y + 8}
+                  width={b.w - 20}
+                  height={Math.max(40, b.h - (isEsp ? 56 : 48))}
+                  preserveAspectRatio="xMidYMid slice"
+                  clipPath={`url(#hwd-clip-${b.id})`}
+                  onError={() => setMissingPhotos((prev) => ({ ...prev, [b.id]: true }))}
+                />
+                <text
+                  x={cx}
+                  y={b.y + b.h - (isEsp ? 32 : 24)}
+                  textAnchor="middle"
+                  fill={isEsp ? '#FAF9F5' : '#2B2A27'}
+                  fontSize="13"
+                  fontWeight="600"
+                  fontFamily="Inter, system-ui, sans-serif"
+                >
+                  {b.title}
+                </text>
+                <text
+                  x={cx}
+                  y={b.y + b.h - (isEsp ? 16 : 9)}
+                  textAnchor="middle"
+                  fill={isEsp ? '#C8C3B8' : '#6B675E'}
+                  fontSize="11"
+                  fontFamily="Inter, system-ui, sans-serif"
+                >
+                  {values[b.id]}
+                </text>
+              </g>
+            ) : compactRow ? (
+              /* Compact cards (h <= 80): 24px icon + centered title & value side-by-side inside card */
+              <g>
+                <g transform={`translate(${b.x + 16}, ${cy - 12})`}>
+                  <HardwareIcon24 id={b.id} color={accentColor} />
+                </g>
+                <text
+                  x={b.x + 50}
+                  y={cy - 3}
+                  textAnchor="start"
+                  fill="#2B2A27"
+                  fontSize="13"
+                  fontWeight="600"
+                  fontFamily="Inter, system-ui, sans-serif"
+                >
+                  {b.title}
+                </text>
+                <text
+                  x={b.x + 50}
+                  y={cy + 13}
+                  textAnchor="start"
+                  fill="#6B675E"
+                  fontSize="10.5"
+                  fontFamily="Inter, system-ui, sans-serif"
+                >
+                  {values[b.id]}
+                </text>
+              </g>
+            ) : (
+              /* Tall cards (h >= 110): centered vertical stack — 24px icon, title, one value line */
+              <g>
+                <g transform={`translate(${cx - 12}, ${cy - 34})`}>
+                  <HardwareIcon24
+                    id={b.id}
+                    color={
+                      b.id === 'led' && ledTriggered
+                        ? '#D97706'
+                        : b.id === 'buzzer' && buzzerTriggered
+                          ? SIGNAL
+                          : accentColor
+                    }
+                  />
+                </g>
+                <text
+                  x={cx}
+                  y={cy + 12}
+                  textAnchor="middle"
+                  fill={isEsp ? '#FAF9F5' : '#2B2A27'}
+                  fontSize={isEsp ? '15.5' : '14'}
+                  fontWeight="600"
+                  fontFamily="Inter, system-ui, sans-serif"
+                >
+                  {b.title}
+                </text>
+                <text
+                  x={cx}
+                  y={cy + 31}
+                  textAnchor="middle"
+                  fill={
+                    isEsp
+                      ? '#C8C3B8'
+                      : b.id === 'led' && ledTriggered
+                        ? '#B45309'
+                        : b.id === 'buzzer' && buzzerTriggered
+                          ? SIGNAL
+                          : '#6B675E'
+                  }
+                  fontSize="12"
+                  fontFamily="Inter, system-ui, sans-serif"
+                >
+                  {values[b.id]}
+                </text>
+              </g>
+            )}
+          </g>
+        );
+      })}
     </svg>
   );
 }
@@ -229,7 +676,6 @@ export function HardwarePage({ user }: { user: User }) {
   const [error, setError] = useState('');
   const [simulating, setSimulating] = useState(false);
   const [view, setView] = useState<'diagram' | 'real'>('diagram');
-  const [showPower, setShowPower] = useState(false);
   const [animationActive, setAnimationActive] = useState(false);
   const [demoActive, setDemoActive] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -290,13 +736,7 @@ export function HardwarePage({ user }: { user: User }) {
   }, [latestReading, latestSensor, reducedMotion]);
 
   const playDemo = () => {
-    if (reducedMotion) {
-      setDemoActive(true);
-      window.setTimeout(() => setDemoActive(false), 300);
-      return;
-    }
-    setDemoActive(true);
-    window.setTimeout(() => setDemoActive(false), 1800);
+    setDemoActive((prev) => !prev);
   };
 
   const triggerSimulated = async () => {
@@ -369,14 +809,10 @@ export function HardwarePage({ user }: { user: User }) {
             </button>
           </div>
           <div className="flex items-center gap-2">
-            {view === 'diagram' && (
-              <label className="flex items-center gap-2 text-[12.5px] text-muted">
-                <input type="checkbox" checked={showPower} onChange={(event) => setShowPower(event.target.checked)} />
-                Show power
-              </label>
-            )}
-            <Badge tone="medium">Demo</Badge>
-            <Button variant="secondary" onClick={playDemo}>Play demo flow</Button>
+            {demoActive && <Badge tone="high">Demo</Badge>}
+            <Button variant="secondary" onClick={playDemo}>
+              {demoActive ? 'Stop demo' : 'Play demo flow'}
+            </Button>
           </div>
         </div>
 
@@ -385,11 +821,14 @@ export function HardwarePage({ user }: { user: User }) {
         )}
 
         <div className="overflow-x-auto rounded-lg border border-line bg-page/40 p-2">
-          {view === 'diagram' ? (
-            <HardwareBlockDiagram latestReading={latestReading} latestSensor={latestSensor} active={animationActive} demo={demoActive} reducedMotion={reducedMotion} showPower={showPower}/>
-          ) : (
-            <RealHardwareView active={animationActive} demo={demoActive} reducedMotion={reducedMotion} latestSensor={latestSensor}/>
-          )}
+          <HardwareBlockDiagram
+            latestReading={latestReading}
+            latestSensor={latestSensor}
+            active={animationActive}
+            demo={demoActive}
+            reducedMotion={reducedMotion}
+            mode={view}
+          />
         </div>
       </Card>
 
