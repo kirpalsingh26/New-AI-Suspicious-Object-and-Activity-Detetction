@@ -1,0 +1,13 @@
+{
+  "device_auto": "cpu",
+  "benchmark": {
+    "device": "cpu",
+    "source": "blank_640x480_synthetic_timing_only",
+    "frames_benchmarked": 15,
+    "avg_latency_ms": 17.14,
+    "p95_latency_ms": 17.42,
+    "estimated_fps": 58.33
+  },
+  "weapon_eval": null,
+  "notes": "No held-out labelled test set provided for accuracy/false-alarms-per-hour unless --weapon-data is supplied."
+}
