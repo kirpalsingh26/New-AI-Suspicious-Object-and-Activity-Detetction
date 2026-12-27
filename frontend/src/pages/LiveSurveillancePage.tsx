@@ -1,7 +1,8 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
-import { Plus, Trash2, Upload, Video, VideoOff } from 'lucide-react';
+import { FileText, Plus, Trash2, Upload, Video, VideoOff } from 'lucide-react';
 import { Alert, apiFetch, authMediaUrl, Camera, User } from '../api/client';
 import { ABLoopTimeline, PlaybackState } from '../components/ABLoopTimeline';
+import { ReportDrawer } from '../components/ReportDrawer';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
 import { Badge, Button, Card, CardHeader, Modal, Toggle } from '../components/ui';
@@ -61,6 +62,7 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showAdd, setShowAdd] = useState(false);
+  const [showReport, setShowReport] = useState(false);
 
   const [newName, setNewName] = useState('');
   const [newType, setNewType] = useState<'webcam' | 'rtsp' | 'file'>('webcam');
@@ -206,19 +208,27 @@ export function LiveSurveillancePage({ user }: { user: User }) {
             Monitor webcam, uploaded video, or RTSP streams with per-camera CCTV or Aerial (drone) detection.
           </p>
         </div>
-        {canEdit && (
-          <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-[14px] font-medium bg-card text-ink border border-line hover:bg-subtle hover:border-line-strong ui-transition cursor-pointer">
-              <Upload className="w-4 h-4 text-muted" />
-              {uploading ? 'Uploading…' : 'Upload video'}
-              <input type="file" accept="video/*" className="hidden" onChange={handleUpload} disabled={uploading} />
-            </label>
-            <Button variant="primary" onClick={() => setShowAdd(true)}>
-              <Plus className="w-4 h-4" />
-              Add camera
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedCam && (
+            <Button variant="secondary" onClick={() => setShowReport(true)}>
+              <FileText className="w-4 h-4" />
+              Generate Report
             </Button>
-          </div>
-        )}
+          )}
+          {canEdit && (
+            <>
+              <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-[14px] font-medium bg-card text-ink border border-line hover:bg-subtle hover:border-line-strong ui-transition cursor-pointer">
+                <Upload className="w-4 h-4 text-muted" />
+                {uploading ? 'Uploading…' : 'Upload video'}
+                <input type="file" accept="video/*" className="hidden" onChange={handleUpload} disabled={uploading} />
+              </label>
+              <Button variant="primary" onClick={() => setShowAdd(true)}>
+                <Plus className="w-4 h-4" />
+                Add camera
+              </Button>
+            </>
+          )}
+        </div>
       </header>
 
       {error && <ErrorState message={error} onRetry={loadCameras} />}
@@ -396,6 +406,30 @@ export function LiveSurveillancePage({ user }: { user: User }) {
             )}
           </Card>
         </div>
+      )}
+
+      {selectedCam && (
+        <ReportDrawer
+          open={showReport}
+          onClose={() => setShowReport(false)}
+          cameraId={selectedCam.id}
+          isFile={selectedCam.source_type === 'file'}
+          hasAbLoop={
+            liveState?.playback?.loop_start_s != null &&
+            liveState?.playback?.loop_end_s != null
+          }
+          onSeekTo={async (sec) => {
+            try {
+              const next = await apiFetch<PlaybackState>(`/api/cameras/${selectedCam.id}/playback`, {
+                method: 'POST',
+                body: JSON.stringify({ action: 'seek', time_s: sec }),
+              });
+              setLiveState((prev) => (prev ? { ...prev, playback: next } : prev));
+            } catch {
+              // ignore seek error
+            }
+          }}
+        />
       )}
 
       {/* Add Camera Modal */}

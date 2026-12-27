@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import routes_auth, routes_cameras, routes_incidents, routes_sensors, routes_system, routes_zones
+from app.api import routes_auth, routes_cameras, routes_incidents, routes_reports, routes_sensors, routes_system, routes_zones
 from app.core.config import env_settings
 from app.db.database import Base, SessionLocal, engine
 from app.db.seed import seed_default_camera, seed_default_users
@@ -72,6 +72,7 @@ app.add_middleware(
 
 app.include_router(routes_auth.router)
 app.include_router(routes_cameras.router)
+app.include_router(routes_reports.router)
 app.include_router(routes_zones.router)
 app.include_router(routes_incidents.router)
 app.include_router(routes_sensors.router)

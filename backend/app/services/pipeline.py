@@ -79,6 +79,11 @@ class CameraPipeline:
         self.inference_latencies: deque[float] = deque(maxlen=120)
         self.fps: float = 0.0
         self.processed_frames: int = 0
+        self.session_started_at: datetime = datetime.now(timezone.utc)
+        self.peak_people_count: int = 0
+        self.seen_track_ids: set[int] = set()
+        self.seen_object_classes: set[str] = set()
+        self.seen_weapons: set[str] = set()
         self._last_seek_epoch: int = 0
         self._zones_cache: list[dict[str, Any]] = []
         self._zones_loaded_at: float = 0.0
@@ -304,6 +309,20 @@ class CameraPipeline:
 
             for p in persons:
                 self.heatmap_points.append((round(p.foot_point[0] / max(1, pkt.width), 3), round(p.foot_point[1] / max(1, pkt.height), 3)))
+            if len(persons) > self.peak_people_count:
+                self.peak_people_count = len(persons)
+            for tr in tracks:
+                self.seen_track_ids.add(tr.track_id)
+                self.seen_object_classes.add(tr.class_name)
+            for wp in weapons:
+                self.seen_weapons.add(f"{wp.class_name} ({wp.group_type})")
+
+            # Stamp media timestamp on events so reports can seek straight to each moment
+            if pkt.media_time_s is not None:
+                for ev in all_events:
+                    expl = dict(ev.get("explanation") or {})
+                    expl["media_time_s"] = round(float(pkt.media_time_s), 2)
+                    ev["explanation"] = expl
 
             inf_ms = (time.perf_counter() - t0) * 1000.0
             self.inference_latencies.append(inf_ms)
