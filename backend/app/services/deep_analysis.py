@@ -215,7 +215,7 @@ def _run_blind_gemini(
                     contents.append(f"[t={f['time_s']:.2f}s]")
                     contents.append(types.Part.from_bytes(data=jb, mime_type="image/jpeg"))
 
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=max(5000, timeout_s * 1000)))
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=max(45000, timeout_s * 1000)))
         response = client.models.generate_content(
             model=model_id,
             contents=contents,
