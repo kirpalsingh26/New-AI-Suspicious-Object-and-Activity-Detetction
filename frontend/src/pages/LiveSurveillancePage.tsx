@@ -1,5 +1,6 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
-import { Plus, Trash2, Upload, Video, VideoOff } from 'lucide-react';
+import { MouseEvent as ReactMouseEvent, useRef, WheelEvent } from 'react';
+import { Plus, RotateCcw, Trash2, Upload, Video, VideoOff, ZoomIn, ZoomOut } from 'lucide-react';
 import { apiFetch, authMediaUrl, Camera, User } from '../api/client';
 import { ABLoopTimeline, PlaybackState } from '../components/ABLoopTimeline';
 import { InlineSurveillanceReport } from '../components/InlineSurveillanceReport';
@@ -78,6 +79,37 @@ export function LiveSurveillancePage({ user }: { user: User }) {
     trails: true,
     blur_faces: false,
   });
+
+  // Video zoom & pan (up to 4x). Transform applies directly to the MJPEG <img> so detection boxes stay aligned.
+  const [videoZoom, setVideoZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const resetZoom = () => {
+    setVideoZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+  const clampZoom = (z: number) => Math.max(1, Math.min(4, Number(z.toFixed(2))));
+  const handleWheelZoom = (e: WheelEvent<HTMLDivElement>) => {
+    if (!selectedCam || liveState?.status !== 'online') return;
+    e.preventDefault();
+    const next = clampZoom(videoZoom + (e.deltaY < 0 ? 0.25 : -0.25));
+    setVideoZoom(next);
+    if (next === 1) setPan({ x: 0, y: 0 });
+  };
+  const handlePanStart = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (videoZoom <= 1) return;
+    panDragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y };
+  };
+  const handlePanMove = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!panDragRef.current) return;
+    setPan({
+      x: panDragRef.current.origX + (e.clientX - panDragRef.current.startX),
+      y: panDragRef.current.origY + (e.clientY - panDragRef.current.startY),
+    });
+  };
+  const handlePanEnd = () => {
+    panDragRef.current = null;
+  };
 
   const canEdit = user.role === 'admin' || user.role === 'operator';
 
@@ -240,7 +272,7 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                   >
                     <button
                       type="button"
-                      onClick={() => setSelectedId(cam.id)}
+                      onClick={() => { setSelectedId(cam.id); resetZoom(); }}
                       className="inline-flex items-center gap-2 cursor-pointer"
                     >
                       {cam.status === 'online' ? (
@@ -281,22 +313,76 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                     <span className="text-muted">{liveState.inference_ms} ms</span>
                   )}
                 </div>
-                {selectedCam && canEdit && (
-                  <select
-                    aria-label="Detector mode"
-                    value={selectedCam.detector_mode}
-                    onChange={(e) => handleSwitchMode(selectedCam, e.target.value as 'cctv' | 'aerial')}
-                    className="bg-page border border-line rounded-lg px-2.5 py-1 text-[13px] text-ink focus:outline-none focus:border-accent"
-                  >
-                    <option value="cctv">Standard (CCTV / Webcam)</option>
-                    <option value="aerial">Aerial (drone)</option>
-                  </select>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Video zoom controls (up to 4x) */}
+                  <div className="inline-flex items-center gap-1 bg-page border border-line rounded-lg px-1.5 py-0.5 text-[12px]">
+                    <button
+                      type="button"
+                      aria-label="Zoom out video"
+                      onClick={() => {
+                        const nz = clampZoom(videoZoom - 0.5);
+                        setVideoZoom(nz);
+                        if (nz === 1) setPan({ x: 0, y: 0 });
+                      }}
+                      className="p-1 text-muted hover:text-ink cursor-pointer"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-mono text-ink min-w-[34px] text-center">{videoZoom.toFixed(1)}×</span>
+                    <button
+                      type="button"
+                      aria-label="Zoom in video"
+                      onClick={() => setVideoZoom(clampZoom(videoZoom + 0.5))}
+                      className="p-1 text-muted hover:text-ink cursor-pointer"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    {videoZoom > 1 && (
+                      <button
+                        type="button"
+                        onClick={resetZoom}
+                        className="inline-flex items-center gap-1 pl-1.5 pr-1 border-l border-line text-muted hover:text-ink cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  {selectedCam && canEdit && (
+                    <select
+                      aria-label="Detector mode"
+                      value={selectedCam.detector_mode}
+                      onChange={(e) => handleSwitchMode(selectedCam, e.target.value as 'cctv' | 'aerial')}
+                      className="bg-page border border-line rounded-lg px-2.5 py-1 text-[13px] text-ink focus:outline-none focus:border-accent"
+                    >
+                      <option value="cctv">Standard (CCTV / Webcam)</option>
+                      <option value="aerial">Aerial (drone)</option>
+                    </select>
+                  )}
+                </div>
               </div>
 
-              <div className="bg-[#1F1E1C] aspect-video flex items-center justify-center relative">
+              <div
+                onWheel={handleWheelZoom}
+                onMouseDown={handlePanStart}
+                onMouseMove={handlePanMove}
+                onMouseUp={handlePanEnd}
+                onMouseLeave={handlePanEnd}
+                className={`bg-[#1F1E1C] aspect-video flex items-center justify-center relative overflow-hidden select-none ${
+                  videoZoom > 1 ? 'cursor-grab active:cursor-grabbing' : ''
+                }`}
+              >
                 {selectedCam && liveState?.status === 'online' ? (
-                  <img src={streamUrl} alt={selectedCam.name} className="w-full h-full object-contain" />
+                  <img
+                    src={streamUrl}
+                    alt={selectedCam.name}
+                    draggable={false}
+                    style={{
+                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${videoZoom})`,
+                      transformOrigin: 'center center',
+                    }}
+                    className="w-full h-full object-contain"
+                  />
                 ) : (
                   <div className="text-center px-6 py-10">
                     <VideoOff className="w-9 h-9 text-[#A7A299] mx-auto mb-2" />

@@ -134,8 +134,9 @@ def camera_timeline(camera_id: int, _: User = Depends(get_current_user)):
 
 
 class PlaybackRequest(BaseModel):
-    action: str = Field(pattern="^(play|pause|toggle_play|seek|step_prev|step_next|set_loop|clear_loop)$")
+    action: str = Field(pattern="^(play|pause|toggle_play|seek|step_prev|step_next|set_loop|clear_loop|set_speed)$")
     time_s: float | None = Field(default=None, ge=0.0)
+    speed: float | None = Field(default=None, gt=0.0, le=4.0)
     loop_enabled: bool | None = None
     loop_start_s: float | None = Field(default=None, ge=0.0)
     loop_end_s: float | None = Field(default=None, ge=0.0)
@@ -169,9 +170,13 @@ def camera_playback(
             return p.capture.step_frames(-1)
         if act == "step_next":
             return p.capture.step_frames(1)
+        if act == "set_speed":
+            if payload.speed is None:
+                raise HTTPException(status_code=400, detail="speed required for set_speed")
+            return p.capture.set_speed(payload.speed)
         if act == "set_loop":
             return p.capture.set_ab_loop(
-                bool(payload.loop_enabled if payload.loop_enabled is not None else p.capture.loop_enabled),
+                payload.loop_enabled,
                 payload.loop_start_s,
                 payload.loop_end_s,
             )

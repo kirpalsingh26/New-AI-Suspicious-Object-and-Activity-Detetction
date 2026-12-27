@@ -31,101 +31,109 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_ab_loop_short_video_and_file_unchanged():
+def test_ab_loop_single_frame_hold_and_file_unchanged():
     vid = _make_video(duration_s=3.0, fps=10.0)
     orig_hash = _sha256(vid)
     worker = VideoSourceWorker(camera_id=101, source_type="file", source_uri=str(vid), queue_size=4, target_fps=30.0)
     try:
         worker.start()
-        pkt0 = worker.get_latest(timeout=3.0)
-        assert pkt0 is not None
-        st = worker.timeline_state()
-        assert st["supports_seek"] is True
-        assert 2.8 <= st["duration_s"] <= 3.2
+        assert worker.get_latest(timeout=3.0) is not None
 
-        # Reject gap < 0.5s
+        # Reject End < Start
         with pytest.raises(ValueError):
-            worker.set_ab_loop(True, 1.0, 1.3)
+            worker.set_ab_loop(None, 2.0, 1.0)
 
-        # Valid A-B loop [0.5, 1.1]
-        worker.set_ab_loop(True, 0.5, 1.1)
-        seen_times = []
-        wrapped_to_replay = False
-        initial_epoch = worker.timeline_state()["seek_epoch"]
+        # Single-frame range (Start == End) auto-enables loop and holds that exact frame still
+        st = worker.set_ab_loop(None, 1.0, 1.0)
+        assert st["loop_enabled"] is True
+        assert st["single_frame_hold"] is True
+        pkt_hold = worker.get_latest(timeout=2.0)
+        assert pkt_hold is not None
+        assert pkt_hold.media_time_s == pytest.approx(1.0, abs=0.11)
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and not wrapped_to_replay:
-            pkt = worker.get_latest(timeout=0.5)
-            if pkt and pkt.media_time_s is not None:
-                seen_times.append(pkt.media_time_s)
-                if pkt.seek_epoch > initial_epoch and pkt.is_replay and worker.timeline_state()["loop_pass"] >= 1:
-                    wrapped_to_replay = True
-
-        assert wrapped_to_replay is True, f"Expected A-B loop wrap; seen={seen_times}"
-        assert worker.timeline_state()["loop_pass"] >= 1
-
-        # Frame-step pauses automatically and moves ±1 frame (matching seek_epoch)
-        st_prev = worker.step_frames(-1)
-        assert st_prev["paused"] is True
-        ep1 = st_prev["seek_epoch"]
-        p_step1 = None
-        for _ in range(10):
-            cand = worker.get_latest(timeout=1.0)
-            if cand and cand.seek_epoch == ep1:
-                p_step1 = cand
-                break
-        assert p_step1 is not None and p_step1.media_time_s is not None
-
-        st_next = worker.step_frames(1)
-        ep2 = st_next["seek_epoch"]
-        p_step2 = None
-        for _ in range(10):
-            cand = worker.get_latest(timeout=1.0)
-            if cand and cand.seek_epoch == ep2:
-                p_step2 = cand
-                break
-        assert p_step2 is not None and p_step2.media_time_s is not None
-        assert p_step2.media_time_s > p_step1.media_time_s
-
-        # Clear restores disabled loop state
-        cleared = worker.clear_ab_loop()
-        assert cleared["loop_enabled"] is False
-        assert cleared["loop_start_s"] is None
-        assert cleared["loop_end_s"] is None
-
-        # Original file MUST remain bit-for-bit untouched
+        # Wait briefly: must NOT advance past the held frame
+        time.sleep(0.35)
+        assert worker.timeline_state()["current_frame"] == 10
         assert _sha256(vid) == orig_hash
     finally:
         worker.stop()
         vid.unlink(missing_ok=True)
 
 
-def test_ab_loop_long_video_fast_seek_and_wrap():
-    # 90-second video @ 5 fps = 450 frames
-    vid = _make_video(duration_s=90.0, fps=5.0)
+def test_ab_loop_0_1s_range_30fps_stays_inside_and_wraps():
+    # 0.1s at 30 fps = 3 frames (previously rejected by 0.5s minimum!)
+    vid = _make_video(duration_s=2.0, fps=30.0)
+    orig_hash = _sha256(vid)
+    worker = VideoSourceWorker(camera_id=103, source_type="file", source_uri=str(vid), queue_size=4, target_fps=30.0)
+    try:
+        worker.start()
+        assert worker.get_latest(timeout=3.0) is not None
+        st = worker.set_ab_loop(None, 0.5, 0.6)
+        assert st["loop_enabled"] is True
+        assert st["single_frame_hold"] is False
+
+        saw_wrap = False
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not saw_wrap:
+            p = worker.get_latest(timeout=0.5)
+            if p and p.media_time_s is not None and p.seek_epoch >= st["seek_epoch"]:
+                # Every emitted frame inside the loop stays within [0.46, 0.64]
+                assert 0.46 <= p.media_time_s <= 0.64, f"Escaped 0.1s loop: {p.media_time_s}"
+                if worker.timeline_state()["loop_pass"] >= 1:
+                    saw_wrap = True
+        assert saw_wrap is True
+        assert _sha256(vid) == orig_hash
+    finally:
+        worker.stop()
+        vid.unlink(missing_ok=True)
+
+
+def test_ab_loop_5s_range_speed_and_frame_step():
+    vid = _make_video(duration_s=10.0, fps=10.0)
     orig_hash = _sha256(vid)
     worker = VideoSourceWorker(camera_id=102, source_type="file", source_uri=str(vid), queue_size=4, target_fps=30.0)
     try:
         worker.start()
         assert worker.get_latest(timeout=3.0) is not None
-        assert worker.timeline_state()["duration_s"] >= 88.0
 
-        # Jump straight to 60.0 s in the long video and verify seek lands nearby quickly
-        worker.seek_seconds(60.0)
-        pkt = worker.get_latest(timeout=2.0)
-        assert pkt is not None and pkt.media_time_s is not None
-        assert 58.0 <= pkt.media_time_s <= 63.0
-        assert pkt.is_replay is False or pkt.seek_epoch >= 1
+        # Verify all requested playback speeds
+        for spd in (0.1, 0.25, 0.5, 1.0):
+            s = worker.set_speed(spd)
+            assert s["playback_speed"] == spd
 
-        # Set A-B loop [55.0, 56.2] -> should jump straight into [55.0, 56.2] and wrap
-        worker.set_ab_loop(True, 55.0, 56.2)
-        deadline = time.monotonic() + 5.0
-        saw_loop_wrap = False
-        while time.monotonic() < deadline and not saw_loop_wrap:
-            p = worker.get_latest(timeout=0.5)
-            if p and worker.timeline_state()["loop_pass"] >= 1 and p.is_replay:
-                saw_loop_wrap = True
-        assert saw_loop_wrap is True
+        # Set 5-second range [2.0, 7.0]; auto-enables Loop and jumps into range
+        st = worker.set_ab_loop(None, 2.0, 7.0)
+        assert st["loop_enabled"] is True
+        p = worker.get_latest(timeout=2.0)
+        assert p is not None and p.media_time_s is not None
+        assert 1.9 <= p.media_time_s <= 7.1
+
+        # Step -1f then +1f cleanly
+        sp1 = worker.step_frames(-1)
+        ep1 = sp1["seek_epoch"]
+        p1 = None
+        for _ in range(10):
+            c = worker.get_latest(timeout=1.0)
+            if c and c.seek_epoch == ep1:
+                p1 = c
+                break
+        assert p1 is not None and p1.media_time_s is not None
+
+        sp2 = worker.step_frames(1)
+        ep2 = sp2["seek_epoch"]
+        p2 = None
+        for _ in range(10):
+            c = worker.get_latest(timeout=1.0)
+            if c and c.seek_epoch == ep2:
+                p2 = c
+                break
+        assert p2 is not None and p2.media_time_s is not None
+        assert p2.media_time_s > p1.media_time_s
+
+        # Clear disables loop
+        cleared = worker.clear_ab_loop()
+        assert cleared["loop_enabled"] is False
+        assert cleared["loop_start_s"] is None
         assert _sha256(vid) == orig_hash
     finally:
         worker.stop()

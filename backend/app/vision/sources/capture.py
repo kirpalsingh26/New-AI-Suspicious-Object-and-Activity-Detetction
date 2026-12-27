@@ -16,12 +16,12 @@ from app.vision.types import FramePacket
 
 logger = logging.getLogger(__name__)
 
-MIN_LOOP_GAP_SECONDS = 0.5
+ALLOWED_SPEEDS = (0.1, 0.25, 0.5, 1.0)
 
 
 class VideoSourceWorker:
     """Dedicated capture thread with bounded queue (drops oldest frames), auto-reconnect,
-    and non-destructive A-B loop / seek / frame-step playback controls for uploaded files.
+    and frame-accurate non-destructive A-B loop / seek / frame-step / playback speed controls.
 
     Never modifies, cuts, or re-encodes the original video file.
     """
@@ -55,7 +55,7 @@ class VideoSourceWorker:
         self.reconnect_attempts: int = 0
         self._frame_index: int = 0
 
-        # Non-destructive file playback & A-B loop state
+        # Non-destructive file playback & frame-accurate A-B loop state
         self._ctrl_lock = threading.Lock()
         self.src_fps: float = self.target_fps
         self.total_frames: int = 0
@@ -63,6 +63,7 @@ class VideoSourceWorker:
         self.current_frame_pos: int = 0
         self.current_time_s: float = 0.0
         self.paused: bool = False
+        self.playback_speed: float = 1.0
         self.loop_enabled: bool = False
         self.loop_start_s: float | None = None
         self.loop_end_s: float | None = None
@@ -72,6 +73,7 @@ class VideoSourceWorker:
         self._max_seen_time_s: float = -1.0
         self._pending_seek_s: float | None = None
         self._pending_steps: deque[int] = deque()
+        self._held_frame_idx: int | None = None
 
         self._ring_lock = threading.Lock()
         self._ring_max_seconds = max(6.0, pre_buffer_seconds)
@@ -103,9 +105,29 @@ class VideoSourceWorker:
             except queue.Empty:
                 break
 
+    def _frame_idx_for_time(self, sec: float) -> int:
+        idx = int(round(max(0.0, sec) * max(1e-3, self.src_fps)))
+        if self.total_frames > 0:
+            idx = max(0, min(self.total_frames - 1, idx))
+        return idx
+
+    def _is_single_frame_locked(self) -> bool:
+        if not self.loop_enabled or self.loop_start_s is None or self.loop_end_s is None:
+            return False
+        s_idx = self._frame_idx_for_time(self.loop_start_s)
+        e_idx = self._frame_idx_for_time(self.loop_end_s)
+        return e_idx <= s_idx
+
     def set_paused(self, paused: bool) -> dict[str, Any]:
         with self._ctrl_lock:
             self.paused = bool(paused)
+        return self.timeline_state()
+
+    def set_speed(self, speed: float) -> dict[str, Any]:
+        val = float(speed)
+        nearest = min(ALLOWED_SPEEDS, key=lambda x: abs(x - val))
+        with self._ctrl_lock:
+            self.playback_speed = nearest
         return self.timeline_state()
 
     def seek_seconds(self, sec: float) -> dict[str, Any]:
@@ -116,8 +138,9 @@ class VideoSourceWorker:
             clamped = max(0.0, min(dur, float(sec))) if dur > 0 else max(0.0, float(sec))
             self._pending_seek_s = clamped
             self._pending_steps.clear()
+            self._held_frame_idx = None
             self.seek_epoch += 1
-            if clamped <= self._max_seen_time_s - 0.1:
+            if clamped <= self._max_seen_time_s - 0.01:
                 self.is_replay = True
         self._flush_queue()
         return self.timeline_state()
@@ -128,32 +151,55 @@ class VideoSourceWorker:
         with self._ctrl_lock:
             self.paused = True
             self._pending_steps.append(int(delta))
+            self._held_frame_idx = None
             self.seek_epoch += 1
             if delta < 0:
                 self.is_replay = True
         self._flush_queue()
         return self.timeline_state()
 
-    def set_ab_loop(self, enabled: bool, start_s: float | None, end_s: float | None) -> dict[str, Any]:
+    def set_ab_loop(self, enabled: bool | None, start_s: float | None, end_s: float | None) -> dict[str, Any]:
         if self.source_type != "file":
             return self.timeline_state()
         with self._ctrl_lock:
             dur = self.duration_s
             if start_s is not None and end_s is not None:
                 s = max(0.0, float(start_s))
-                e = float(end_s)
+                e = max(0.0, float(end_s))
                 if dur > 0:
-                    s = min(s, max(0.0, dur - MIN_LOOP_GAP_SECONDS))
+                    s = min(s, dur)
                     e = min(e, dur)
-                if (e - s) < MIN_LOOP_GAP_SECONDS:
-                    raise ValueError(f"Start must be before End by at least {MIN_LOOP_GAP_SECONDS:.1f}s.")
-                self.loop_start_s = round(s, 3)
-                self.loop_end_s = round(e, 3)
-            self.loop_enabled = bool(enabled and self.loop_start_s is not None and self.loop_end_s is not None)
+                if e < s:
+                    raise ValueError("End must be at or after Start.")
+                self.loop_start_s = round(s, 4)
+                self.loop_end_s = round(e, 4)
+            elif start_s is not None:
+                s = max(0.0, min(dur, float(start_s))) if dur > 0 else max(0.0, float(start_s))
+                self.loop_start_s = round(s, 4)
+                if self.loop_end_s is None or self.loop_end_s < s:
+                    self.loop_end_s = round(dur if dur > 0 else s, 4)
+            elif end_s is not None:
+                e = max(0.0, min(dur, float(end_s))) if dur > 0 else max(0.0, float(end_s))
+                self.loop_end_s = round(e, 4)
+                if self.loop_start_s is None or self.loop_start_s > e:
+                    self.loop_start_s = 0.0
+
+            # Auto-enable Loop whenever Start or End is explicitly set and enabled is omitted
+            if enabled is None:
+                self.loop_enabled = self.loop_start_s is not None and self.loop_end_s is not None
+            else:
+                self.loop_enabled = bool(enabled and self.loop_start_s is not None and self.loop_end_s is not None)
+
+            self._held_frame_idx = None
             if self.loop_enabled and self.loop_start_s is not None and self.loop_end_s is not None:
-                if self.current_time_s < self.loop_start_s or self.current_time_s > self.loop_end_s:
+                if self._is_single_frame_locked():
                     self._pending_seek_s = self.loop_start_s
                     self.seek_epoch += 1
+                    self.is_replay = True
+                elif self.current_time_s < self.loop_start_s or self.current_time_s > self.loop_end_s:
+                    self._pending_seek_s = self.loop_start_s
+                    self.seek_epoch += 1
+                    self.is_replay = True
         self._flush_queue()
         return self.timeline_state()
 
@@ -162,6 +208,7 @@ class VideoSourceWorker:
             self.loop_enabled = False
             self.loop_start_s = None
             self.loop_end_s = None
+            self._held_frame_idx = None
         return self.timeline_state()
 
     def timeline_state(self) -> dict[str, Any]:
@@ -169,15 +216,17 @@ class VideoSourceWorker:
             return {
                 "source_type": self.source_type,
                 "supports_seek": self.source_type == "file",
-                "duration_s": round(self.duration_s, 3),
+                "duration_s": round(self.duration_s, 4),
                 "total_frames": self.total_frames,
-                "src_fps": round(self.src_fps, 3),
+                "src_fps": round(self.src_fps, 4),
                 "current_frame": self.current_frame_pos,
-                "current_time_s": round(self.current_time_s, 3),
+                "current_time_s": round(self.current_time_s, 4),
                 "paused": self.paused,
+                "playback_speed": self.playback_speed,
                 "loop_enabled": self.loop_enabled,
                 "loop_start_s": self.loop_start_s,
                 "loop_end_s": self.loop_end_s,
+                "single_frame_hold": self._is_single_frame_locked(),
                 "loop_pass": self.loop_pass,
                 "is_replay": self.is_replay,
                 "seek_epoch": self.seek_epoch,
@@ -245,7 +294,7 @@ class VideoSourceWorker:
                 self.total_frames = total_frames
                 self.duration_s = float(duration_s)
 
-            pace = 1.0 / min(self.target_fps, src_fps) if self.source_type == "file" else min_interval
+            base_file_pace = 1.0 / min(self.target_fps, src_fps) if self.source_type == "file" else min_interval
             self.width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             self.height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
 
@@ -260,6 +309,8 @@ class VideoSourceWorker:
                     forced_pos: int | None = None
                     iter_epoch = 0
                     iter_replay = False
+                    speed = 1.0
+
                     if self.source_type == "file":
                         with self._ctrl_lock:
                             pending_seek = self._pending_seek_s
@@ -268,39 +319,50 @@ class VideoSourceWorker:
                             loop_on = self.loop_enabled
                             ls = self.loop_start_s
                             le = self.loop_end_s
+                            speed = self.playback_speed
+                            single_hold = self._is_single_frame_locked()
+                            held_idx = self._held_frame_idx
+                            cur_idx = self.current_frame_pos
                             iter_epoch = self.seek_epoch
                             iter_replay = self.is_replay or (self.loop_pass > 0)
                             self._pending_seek_s = None
 
                         if pending_seek is not None:
-                            target_idx = int(round(pending_seek * self.src_fps))
-                            if self.total_frames > 0:
-                                target_idx = max(0, min(self.total_frames - 1, target_idx))
+                            target_idx = self._frame_idx_for_time(pending_seek)
                             cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
                             forced_emit = True
                             forced_pos = target_idx
+                            if single_hold:
+                                with self._ctrl_lock:
+                                    self._held_frame_idx = target_idx
                         elif pending_step != 0:
-                            with self._ctrl_lock:
-                                cur_idx = self.current_frame_pos
-                            target_idx = cur_idx + pending_step
+                            target_idx = max(0, cur_idx + pending_step)
                             if self.total_frames > 0:
-                                target_idx = max(0, min(self.total_frames - 1, target_idx))
-                            else:
-                                target_idx = max(0, target_idx)
+                                target_idx = min(self.total_frames - 1, target_idx)
                             cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
                             forced_emit = True
                             forced_pos = target_idx
                         elif is_paused:
                             self._stop_event.wait(0.05)
                             continue
-                        elif loop_on and ls is not None and le is not None:
+                        elif loop_on and single_hold and ls is not None:
+                            s_idx = self._frame_idx_for_time(ls)
+                            if held_idx == s_idx:
+                                # Already holding that single frame still
+                                self._stop_event.wait(0.05)
+                                continue
+                            cap.set(cv2.CAP_PROP_POS_FRAMES, s_idx)
                             with self._ctrl_lock:
-                                cur_t = self.current_time_s
-                            if cur_t >= le:
-                                target_idx = int(round(ls * self.src_fps))
-                                if self.total_frames > 0:
-                                    target_idx = max(0, min(self.total_frames - 1, target_idx))
-                                cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
+                                self._held_frame_idx = s_idx
+                                self.is_replay = True
+                                iter_replay = True
+                            forced_emit = True
+                            forced_pos = s_idx
+                        elif loop_on and ls is not None and le is not None:
+                            s_idx = self._frame_idx_for_time(ls)
+                            e_idx = self._frame_idx_for_time(le)
+                            if cur_idx >= e_idx or cur_idx < s_idx:
+                                cap.set(cv2.CAP_PROP_POS_FRAMES, s_idx)
                                 with self._ctrl_lock:
                                     self.loop_pass += 1
                                     self.seek_epoch += 1
@@ -309,7 +371,7 @@ class VideoSourceWorker:
                                     iter_replay = True
                                 self._flush_queue()
                                 forced_emit = True
-                                forced_pos = target_idx
+                                forced_pos = s_idx
 
                     ok, frame = cap.read()
                     if not ok or frame is None:
@@ -319,11 +381,14 @@ class VideoSourceWorker:
                                 self.loop_pass += 1
                                 self.seek_epoch += 1
                                 self.is_replay = True
-                            target_idx = int(round(restart_s * self.src_fps))
-                            cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, target_idx))
+                                iter_epoch = self.seek_epoch
+                                iter_replay = True
+                            target_idx = self._frame_idx_for_time(restart_s)
+                            cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
                             ok2, frame2 = cap.read()
                             if ok2 and frame2 is not None:
                                 frame = frame2
+                                forced_pos = target_idx
                                 consecutive_failures = 0
                             else:
                                 consecutive_failures += 1
@@ -354,9 +419,6 @@ class VideoSourceWorker:
                             self.current_time_s = media_time_s
                             if media_time_s > self._max_seen_time_s:
                                 self._max_seen_time_s = media_time_s
-                                # Leaving replay mode only if we reached unseen territory outside loop pass 0
-                                if self.loop_pass == 0 and not (self.loop_enabled and self.is_replay):
-                                    self.is_replay = False
                             cur_epoch = iter_epoch
                             cur_replay = iter_replay or self.is_replay or (self.loop_pass > 0)
 
@@ -402,6 +464,7 @@ class VideoSourceWorker:
                         pass
 
                     if not forced_emit:
+                        pace = base_file_pace / max(0.1, min(1.0, speed)) if self.source_type == "file" else min_interval
                         spent = time.monotonic() - t_start
                         remain = pace - spent
                         if remain > 0:
