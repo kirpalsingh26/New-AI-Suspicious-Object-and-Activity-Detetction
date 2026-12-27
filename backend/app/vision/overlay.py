@@ -130,12 +130,13 @@ def render_overlay(
                 for p in pts:
                     cv2.circle(canvas, (int(p[0]), int(p[1])), 2, hcol, -1)
 
-    # Weapon highlights
+    # Weapon highlights (always shown, even when not linked to a hand)
     for wp in analysis.weapons:
         wx1, wy1, wx2, wy2 = [int(v) for v in wp.bbox]
         wcol = (0, 0, 255) if wp.group_type == "firearm" else (0, 120, 255)
         cv2.rectangle(canvas, (wx1, wy1), (wx2, wy2), wcol, 3)
-        tag = f"WEAPON: {wp.class_name} ({wp.group_type}/{wp.length_class}) {wp.consecutive_hits}/{wp.window_size}"
+        link_txt = f"#{wp.linked_track_id}:{wp.linked_hand}" if wp.linked_track_id is not None else "unlinked"
+        tag = f"WEAPON: {wp.class_name} ({wp.confidence:.2f}, {link_txt}) {wp.consecutive_hits}/{wp.window_size}"
         cv2.putText(canvas, tag, (wx1, max(20, wy1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.52, wcol, 2, cv2.LINE_AA)
 
     # Minimal HUD

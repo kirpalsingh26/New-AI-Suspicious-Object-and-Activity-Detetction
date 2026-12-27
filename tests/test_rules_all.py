@@ -101,10 +101,10 @@ def test_weapon_voting_and_severity():
     assert len(hits) == 1
     assert hits[0]["severity"] == "critical"
 
-    # Below 8/12 threshold should NOT fire
+    # Below 5/10 threshold should NOT fire
     wp_low = WeaponCandidate(
         bbox=(150, 150, 190, 175), class_name="knife", group_type="sharp", length_class="short",
-        confidence=0.7, linked_track_id=1, linked_hand="Left", consecutive_hits=5, window_size=12,
+        confidence=0.7, linked_track_id=1, linked_hand="Left", consecutive_hits=3, window_size=10,
     )
     ev_low = engine.evaluate(1, "Cam1", 640, 480, [p], [wp_low], [], 2.0)
     assert not any(e["event_type"] == "weapon_held" for e in ev_low)

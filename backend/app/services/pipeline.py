@@ -488,7 +488,7 @@ class PipelineManager:
         self.pose = YoloPoseEstimator()
         self.hands = MediaPipeHandAnalyzer()
         self.face = MediaPipeFaceAnalyzer()
-        self.weapons = WeaponDetector()
+        self.weapons = WeaponDetector(proxy_yolo_model=self.detector._model)
         self.actions = ActionRecognizer()
         self.anomaly = AnomalyDetector()
         self.fusion = SensorFusionEngine()

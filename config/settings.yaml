@@ -54,12 +54,17 @@ models:
     enabled: true
   weapons:
     provider: yolo_weapon_custom
-    path: ml/models/weapon_detector.pt
+    path: ml/models/weapons.pt
     coco_proxy_enabled: true
-    confidence: 0.4
-    frames_required: 8
-    window_frames: 12
+    confidence: 0.3
+    imgsz: 640
+    hand_crop_enabled: true
+    hand_crop_padding_ratio: 0.25
+    hand_crop_imgsz: 416
+    frames_required: 5
+    window_frames: 10
     hand_link_radius_ratio: 0.35
+    require_hand_link: false
   actions:
     provider: heuristic_pose_window
     model_path: ml/models/violence_model.pt
@@ -122,8 +127,8 @@ rules:
     severity: medium
   weapon_held:
     enabled: true
-    frames_required: 8
-    window_frames: 12
+    frames_required: 5
+    window_frames: 10
     firearm_severity: critical
     other_severity: high
   possible_punch_slap:
