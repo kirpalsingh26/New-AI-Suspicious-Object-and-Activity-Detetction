@@ -91,7 +91,7 @@ class TrackState:
     speed_hps: float = 0.0  # person heights per second (or calibrated m/s)
     speed_calibrated_mps: float | None = None
     direction_deg: float = 0.0
-    activity: str = "standing"
+    activity: str = ""
     trajectory: list[tuple[float, float, float]] = field(default_factory=list)  # (x, y, t)
     pose: PoseResult | None = None
     hands: list[HandResult] = field(default_factory=list)

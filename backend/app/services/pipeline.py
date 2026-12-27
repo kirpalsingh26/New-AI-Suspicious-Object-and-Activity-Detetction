@@ -321,6 +321,60 @@ class CameraPipeline:
                     camera_id=self.camera_id,
                     raw_out=raw_weapon_candidates,
                 )
+                # Verify every COCO 'cell phone' / 'remote' crop with the weapon model (and optional async Gemini)
+                # Never leave an ambiguous hand-held suspect labeled 'cell phone'!
+                cfg_w = config_manager.get("models.weapons", {}) or {}
+                ovr_conf = float(cfg_w.get("override_min_confidence", 0.45))
+                suspect_classes = set(str(c).lower() for c in (cfg_w.get("override_coco_classes") or ["cell phone", "remote"]))
+                crop_cache: dict[tuple[int, int, int, int], Any] = {}
+                for obj_list in (detections, tracks):
+                    for obj in obj_list:
+                        if obj.class_name.lower() not in suspect_classes:
+                            continue
+                        bkey = tuple(int(round(v / 8.0)) for v in obj.bbox)
+                        if bkey in crop_cache:
+                            crop_hit = crop_cache[bkey]
+                        else:
+                            crop_hit = self.shared.weapons.inspect_crop_for_weapon(frame, obj.bbox, min_conf=0.12)
+                            crop_cache[bkey] = crop_hit
+                        if crop_hit is None:
+                            continue
+                        wc_name, wc_grp, wc_len, wc_conf, wc_box = crop_hit
+                        if wc_conf >= ovr_conf:
+                            obj.class_name = wc_name
+                            # Ensure weapon candidate list carries the confirmed firearm/weapon for Critical alert
+                            if not any(_box_iou(wc_box, w.bbox) >= 0.35 for w in weapons):
+                                tid_link, hand_link = self.shared.weapons._link_to_person(wc_box, tracks)
+                                from app.vision.types import WeaponCandidate
+                                weapons.append(
+                                    WeaponCandidate(
+                                        bbox=wc_box,
+                                        class_name=wc_name,
+                                        group_type=wc_grp,
+                                        length_class=wc_len,
+                                        confidence=round(wc_conf, 4),
+                                        linked_track_id=tid_link,
+                                        linked_hand=hand_link or "hand_crop_verify",
+                                        source_model="weapon_crop_verify",
+                                        consecutive_hits=self.shared.weapons.frames_required,
+                                        window_size=self.shared.weapons.window_frames,
+                                        review_required=False,
+                                    )
+                                )
+                        else:
+                            obj.class_name = "possible weapon - review"
+                        # Send a few weapon-candidate crops asynchronously to Gemini even before an alert fires
+                        x1, y1, x2, y2 = [max(0, int(v)) for v in obj.bbox]
+                        fh, fw = frame.shape[:2]
+                        crop_img = frame[max(0, y1 - 24):min(fh, y2 + 24), max(0, x1 - 24):min(fw, x2 + 24)]
+                        if crop_img.size > 0 and self.shared.gemini_verifier is not None:
+                            ckey = f"cand:{self.camera_id}:{getattr(obj, 'track_id', 'det')}:{wc_name}"
+                            self.shared.gemini_verifier.verify_weapon_candidate_async(
+                                candidate_key=ckey,
+                                label=f"possible {wc_name} (suspected from cell phone crop)",
+                                crop_frame=crop_img,
+                            )
+
                 # Override misclassified COCO "cell phone"/"remote" overlapping a confident weapon on the same object
                 detections, tracks = suppress_conflicting_coco_detections(detections, tracks, weapons)
                 action_events = self.shared.actions.evaluate(self.camera_id, tracks, pkt.timestamp, weapons=weapons)
@@ -376,18 +430,20 @@ class CameraPipeline:
                 self.seen_track_ids.add(tr.track_id)
                 self.seen_object_classes.add(tr.class_name)
             for wp in weapons:
-                wkey = f"object:{wp.object_id}" if wp.object_id is not None else f"untracked:{wp.linked_track_id}"
+                # One winner per tracked object / holder — always pair winning class with its own confidence
+                wkey = f"object:{wp.object_id}" if wp.object_id is not None else f"holder:{wp.linked_track_id}"
                 self.seen_weapons.add(wkey)
                 prev = self.seen_weapon_stats.get(wkey)
-                self.seen_weapon_stats[wkey] = {
-                    "object_id": wp.object_id,
-                    "object_key": wp.object_key,
-                    "class_name": wp.class_name,
-                    "group_type": wp.group_type,
-                    "confidence": round(max(float(wp.confidence), float(prev["confidence"]) if prev else 0.0), 3),
-                    "holder_id": wp.linked_track_id,
-                    "review_required": wp.review_required,
-                }
+                if prev is None or float(wp.confidence) >= float(prev["confidence"]):
+                    self.seen_weapon_stats[wkey] = {
+                        "object_id": wp.object_id,
+                        "object_key": wp.object_key,
+                        "class_name": wp.class_name,
+                        "group_type": wp.group_type,
+                        "confidence": round(float(wp.confidence), 3),
+                        "holder_id": wp.linked_track_id,
+                        "review_required": wp.review_required,
+                    }
 
             # Stamp media timestamp on events so reports can seek straight to each moment
             if pkt.media_time_s is not None:

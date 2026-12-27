@@ -263,9 +263,76 @@ class WeaponDetector(BaseWeaponDetector):
                 y1 = max(0, int(cy - half_sz))
                 x2 = min(fw, int(cx + half_sz))
                 y2 = min(fh, int(cy + half_sz))
-                if (x2 - x1) >= 48 and (y2 - y1) >= 48:
-                    crops.append((x1, y1, x2, y2))
+                cw, ch = x2 - x1, y2 - y1
+                if cw < 48 or ch < 48:
+                    continue
+                # Skip crops covering >75% of the full frame (already analyzed by full-frame pass)
+                if (cw * ch) / max(1.0, float(fw * fh)) > 0.75:
+                    continue
+                cand = (x1, y1, x2, y2)
+                if any(_box_iou(tuple(map(float, prev)), tuple(map(float, cand))) > 0.70 for prev in crops):
+                    continue
+                crops.append(cand)
         return crops
+
+    def inspect_crop_for_weapon(
+        self,
+        frame: np.ndarray,
+        bbox: tuple[float, float, float, float],
+        min_conf: float = 0.12,
+        padding_ratio: float = 0.35,
+    ) -> tuple[str, str, str, float, tuple[float, float, float, float]] | None:
+        """Run weapon model directly on an enlarged crop around a suspect object (e.g., 'cell phone' in hand).
+
+        Returns best (class_name, group_type, length_class, confidence, mapped_bbox) or None.
+        """
+        model = self._model if self._model is not None else (self._proxy_yolo_model if self.coco_proxy_enabled else None)
+        if model is None or frame is None or frame.size == 0:
+            return None
+        fh, fw = frame.shape[:2]
+        x1, y1, x2, y2 = bbox
+        bw, bh = max(1.0, x2 - x1), max(1.0, y2 - y1)
+        pad_x = max(24.0, bw * padding_ratio)
+        pad_y = max(24.0, bh * padding_ratio)
+        cx1 = max(0, int(x1 - pad_x))
+        cy1 = max(0, int(y1 - pad_y))
+        cx2 = min(fw, int(x2 + pad_x))
+        cy2 = min(fh, int(y2 + pad_y))
+        if (cx2 - cx1) < 24 or (cy2 - cy1) < 24:
+            return None
+        crop = frame[cy1:cy2, cx1:cx2]
+        try:
+            results = model.predict(
+                source=crop,
+                conf=max(0.05, float(min_conf)),
+                imgsz=self.imgsz,
+                device=self.device,
+                verbose=False,
+            )
+        except Exception:
+            logger.exception("Weapon crop check failed")
+            return None
+        if not results or results[0].boxes is None:
+            return None
+        res = results[0]
+        names = res.names or {}
+        best: tuple[str, str, str, float, tuple[float, float, float, float]] | None = None
+        is_proxy = self._model is None
+        for box, conf, cls_id in zip(
+            res.boxes.xyxy.cpu().numpy(),
+            res.boxes.conf.cpu().numpy(),
+            res.boxes.cls.cpu().numpy().astype(int),
+        ):
+            raw_cls = str(names.get(int(cls_id), ""))
+            info = self._classify_weapon(raw_cls, is_proxy=is_proxy)
+            if not info:
+                continue
+            cval = float(conf)
+            if best is None or cval > best[3]:
+                canonical, grp, length = info
+                mb = (float(box[0]) + cx1, float(box[1]) + cy1, float(box[2]) + cx1, float(box[3]) + cy1)
+                best = (canonical, grp, length, cval, mb)
+        return best
 
     def _run_yolo_on_image(
         self,

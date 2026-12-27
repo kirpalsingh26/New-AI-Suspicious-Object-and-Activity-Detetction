@@ -304,6 +304,49 @@ class GeminiVerifier:
 
         threading.Thread(target=_worker, name=f"gemini-verify-{alert_id}", daemon=True).start()
 
+    def verify_weapon_candidate_async(
+        self,
+        candidate_key: str,
+        label: str,
+        crop_frame: np.ndarray,
+        on_complete: Callable[[dict[str, Any]], None] | None = None,
+    ) -> bool:
+        """Send a single suspicious weapon-candidate / 'cell phone'-in-hand crop even before an alert fires.
+
+        Strictly gated by enabled flag, daily_call_limit, and per_event_cooldown_seconds.
+        Never blocks video inference.
+        """
+        cfg = self._cfg()
+        if not bool(cfg.get("enabled", False)) or crop_frame is None or crop_frame.size == 0:
+            return False
+        now = time.monotonic()
+        cooldown = float(cfg.get("per_event_cooldown_seconds", 30))
+        with self._lock:
+            self._refresh_day()
+            limit = int(cfg.get("daily_call_limit", 50))
+            if self._daily_calls >= limit:
+                return False
+            last = self._last_event_ts.get(candidate_key)
+            if last is not None and (now - last) < cooldown:
+                return False
+            self._last_event_ts[candidate_key] = now
+
+        def _worker() -> None:
+            result = self.verify_frames(
+                event_type="weapon_candidate",
+                event_label=label,
+                frames=[crop_frame.copy()],
+                cooldown_key=None,
+            )
+            if on_complete:
+                try:
+                    on_complete({"candidate_key": candidate_key, "result": result})
+                except Exception:
+                    logger.exception("Error handling Gemini candidate crop result")
+
+        threading.Thread(target=_worker, name=f"gemini-cand-{abs(hash(candidate_key)) % 10000}", daemon=True).start()
+        return True
+
     def health(self) -> ModelHealth:
         cfg = self._cfg()
         enabled = bool(cfg.get("enabled", False))

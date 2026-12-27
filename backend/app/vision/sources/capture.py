@@ -461,15 +461,24 @@ class VideoSourceWorker:
                         seek_epoch=cur_epoch,
                     )
 
-                    if self.frame_queue.full():
+                    if self.source_type == "file" and not forced_emit:
+                        # Apply backpressure on uploaded videos so frames are not silently skipped
+                        while not self._stop_event.is_set():
+                            try:
+                                self.frame_queue.put(pkt, timeout=0.1)
+                                break
+                            except queue.Full:
+                                continue
+                    else:
+                        if self.frame_queue.full():
+                            try:
+                                self.frame_queue.get_nowait()
+                            except queue.Empty:
+                                pass
                         try:
-                            self.frame_queue.get_nowait()
-                        except queue.Empty:
+                            self.frame_queue.put_nowait(pkt)
+                        except queue.Full:
                             pass
-                    try:
-                        self.frame_queue.put_nowait(pkt)
-                    except queue.Full:
-                        pass
 
                     if not forced_emit:
                         pace = base_file_pace / max(0.1, min(1.0, speed)) if self.source_type == "file" else min_interval

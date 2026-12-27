@@ -143,26 +143,33 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
     objects_detected = sorted(
         set(t.class_name for t in track_rows) | (set(pipe.seen_object_classes) if pipe else set())
     )
-    weapon_summaries: dict[tuple[str, int | str], str] = {}
+    # One winning answer per object/holder — never show both e.g. 'gun 49%' AND 'knife 29%' for one object
+    winner_by_key: dict[str, tuple[float, str]] = {}
     for e in timeline_events:
         if "weapon" in e["event_type"].lower():
             holder = f"holder #{e['track_ids'][0]}" if e["track_ids"] else "unlinked"
             object_id = e.get("weapon_object_id")
-            object_key = e.get("weapon_object_key") or object_id
-            summary_key = ("object", object_key) if object_key is not None else ("alert", e["alert_id"])
-            weapon_summaries[summary_key] = f"{e['label']} · {holder} · {e['confidence']:.0%}"
+            object_key = e.get("weapon_object_key")
+            dedup_key = f"obj:{object_key or object_id}" if (object_key or object_id is not None) else f"holder:{holder}"
+            conf = float(e["confidence"])
+            text = f"{e['label']} · {holder} · {conf:.0%}"
+            prev = winner_by_key.get(dedup_key)
+            if prev is None or conf >= prev[0]:
+                winner_by_key[dedup_key] = (conf, text)
     if pipe and getattr(pipe, "seen_weapon_stats", None):
         for wkey, st in pipe.seen_weapon_stats.items():
             object_id = st.get("object_id")
-            object_key = st.get("object_key") or object_id
-            summary_key = ("object", object_key) if object_key is not None else ("live", wkey)
-            if summary_key in weapon_summaries:
+            object_key = st.get("object_key")
+            holder_id = st.get("holder_id")
+            h_txt = f"holder #{holder_id}" if holder_id is not None else "unlinked"
+            dedup_key = f"obj:{object_key or object_id}" if (object_key or object_id is not None) else f"holder:{h_txt}"
+            if dedup_key in winner_by_key:
                 continue
-            h_txt = f"holder #{st['holder_id']}" if st.get("holder_id") is not None else "unlinked"
+            conf = float(st["confidence"])
             label = str(st["class_name"])
             review = " · review required" if st.get("review_required") else ""
-            weapon_summaries[summary_key] = f"Object #{object_id}: {label} · {h_txt} · max {float(st['confidence']):.0%}{review}"
-    possible_weapons = sorted(weapon_summaries.values())
+            winner_by_key[dedup_key] = (conf, f"{label} · {h_txt} · {conf:.0%}{review}")
+    possible_weapons = sorted(txt for _, txt in winner_by_key.values())
 
     by_type = dict(Counter(e["event_type"] for e in timeline_events))
     by_severity = dict(Counter(e["severity"] for e in timeline_events))
