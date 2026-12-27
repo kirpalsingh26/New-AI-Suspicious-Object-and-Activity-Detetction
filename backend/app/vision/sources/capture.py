@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from app.core.config import PROJECT_ROOT
+from app.core.config import PROJECT_ROOT, config_manager
 from app.vision.types import FramePacket
 
 logger = logging.getLogger(__name__)
@@ -158,6 +158,8 @@ class VideoSourceWorker:
                         continue
 
                     consecutive_failures = 0
+                    if self.source_type == "webcam" and bool(config_manager.get("system.mirror_webcam", True)):
+                        frame = cv2.flip(frame, 1)
                     now = time.time()
                     self._frame_index += 1
                     self.height, self.width = frame.shape[:2]
