@@ -5,7 +5,6 @@ import io
 import uuid
 from collections import Counter
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from reportlab.lib import colors
@@ -13,7 +12,6 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
-    Image as RLImage,
     KeepTogether,
     Paragraph,
     SimpleDocTemplate,
@@ -60,6 +58,10 @@ def _severity_color(sev: str) -> colors.Color:
 
 
 def build_report_data(db: Session, camera_id: int, scope: str = "session") -> dict[str, Any]:
+    """Build text-only surveillance report purely from stored data.
+
+    Never includes images/snapshots and never writes any files to disk.
+    """
     cam = db.query(Camera).filter(Camera.id == camera_id).first()
     if not cam:
         raise ValueError("Camera not found")
@@ -81,7 +83,7 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
     alerts_q = (
         db.query(Alert)
         .join(EventRecord, Alert.event_id == EventRecord.id)
-        .options(joinedload(Alert.event), joinedload(Alert.evidence), joinedload(Alert.reviews))
+        .options(joinedload(Alert.event))
         .filter(Alert.camera_id == camera_id)
         .order_by(EventRecord.start_time.asc())
         .all()
@@ -96,7 +98,6 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
         expl = ev.explanation_json or {}
         media_t = expl.get("media_time_s")
 
-        # Scope filtering using real stored timestamps only
         if effective_scope == "session" and pipe:
             ev_dt = ev.created_at if ev.created_at.tzinfo else ev.created_at.replace(tzinfo=timezone.utc)
             if ev_dt < pipe.session_started_at:
@@ -106,7 +107,6 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
                 continue
 
         seen_event_ids.add(a.event_id)
-        ev_media = a.evidence[0] if a.evidence else None
         rule_or_model = str(expl.get("rule") or expl.get("model") or ev.event_type)
         ai_rev = a.ai_review_json if isinstance(a.ai_review_json, dict) else None
 
@@ -123,7 +123,6 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
             "rule_or_model": rule_or_model,
             "operator_status": a.status,
             "summary": a.message,
-            "snapshot_path": ev_media.snapshot_path if ev_media else None,
             "gemini_review": {
                 "verdict": a.ai_verdict,
                 "disagreement": bool(a.ai_disagreement),
@@ -135,7 +134,6 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
             else None,
         })
 
-    # Real stored track & object stats
     track_rows = db.query(TrackRecord).filter(TrackRecord.camera_id == camera_id).all()
     unique_track_ids = sorted(
         set(t.track_id for t in track_rows) | (set(pipe.seen_track_ids) if pipe else set())
@@ -145,21 +143,15 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
     )
     possible_weapons = sorted(
         (set(pipe.seen_weapons) if pipe else set())
-        | {
-            str(e["label"])
-            for e in timeline_events
-            if "weapon" in e["event_type"].lower()
-        }
+        | {str(e["label"]) for e in timeline_events if "weapon" in e["event_type"].lower()}
     )
 
     by_type = dict(Counter(e["event_type"] for e in timeline_events))
     by_severity = dict(Counter(e["severity"] for e in timeline_events))
     by_status = dict(Counter(e["operator_status"] for e in timeline_events))
-
-    # Peak people count: measured live if running, else 0 (never invented)
+    critical_alerts = sum(1 for e in timeline_events if e["severity"] == "critical")
     peak_people = int(pipe.peak_people_count) if pipe else 0
 
-    # Time range & duration text
     if effective_scope == "ab_loop" and loop_start is not None and loop_end is not None:
         time_range = f"{_fmt_mmss(float(loop_start))} – {_fmt_mmss(float(loop_end))}"
         range_duration_s = max(0.0, float(loop_end) - float(loop_start))
@@ -174,15 +166,9 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
         time_range = "No active session"
         range_duration_s = 0.0
 
-    # System info from real ModelVersion rows
     model_rows = db.query(ModelVersion).order_by(ModelVersion.model_key.asc()).all()
     models_info = [
-        {
-            "model_key": m.model_key,
-            "provider": m.provider,
-            "version": m.version,
-            "status": m.status,
-        }
+        {"model_key": m.model_key, "provider": m.provider, "version": m.version, "status": m.status}
         for m in model_rows
     ]
     unavailable_features = [
@@ -205,6 +191,7 @@ def build_report_data(db: Session, camera_id: int, scope: str = "session") -> di
         },
         "summary": {
             "total_events": len(timeline_events),
+            "critical_alerts": critical_alerts,
             "unique_tracked_ids": len(unique_track_ids),
             "tracked_ids_note": "Tracked IDs are not guaranteed unique people (occlusion, re-entry, or camera resets can assign a new ID).",
             "peak_people_count": peak_people,
@@ -242,6 +229,7 @@ def render_report_csv(report: dict[str, Any]) -> str:
     w.writerow(["# Unique Tracked IDs (not guaranteed unique people)", s["unique_tracked_ids"]])
     w.writerow(["# Peak People Count", s["peak_people_count"]])
     w.writerow(["# Total Events", s["total_events"]])
+    w.writerow(["# Critical Alerts", s["critical_alerts"]])
     w.writerow([])
     w.writerow([
         "alert_id", "timestamp", "media_time_s", "event_type", "label", "track_ids",
@@ -272,7 +260,8 @@ def render_report_csv(report: dict[str, Any]) -> str:
     return buf.getvalue()
 
 
-def render_report_pdf(report: dict[str, Any], evidence_dir: Path) -> bytes:
+def render_report_pdf(report: dict[str, Any], _evidence_dir: Any = None) -> bytes:
+    """Render a clean, text-only PDF report (zero images, never writes files to disk)."""
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -287,7 +276,7 @@ def render_report_pdf(report: dict[str, Any], evidence_dir: Path) -> bytes:
     styles = getSampleStyleSheet()
     title_st = ParagraphStyle("TitleWarm", parent=styles["Heading1"], fontSize=18, textColor=COL_INK, spaceAfter=2)
     h2_st = ParagraphStyle("H2Warm", parent=styles["Heading2"], fontSize=12, textColor=COL_ACCENT, spaceBefore=12, spaceAfter=4)
-    body_st = ParagraphStyle("BodyWarm", parent=styles["BodyText"], fontSize=9, textColor=COL_INK, leading=12.5)
+    body_st = ParagraphStyle("BodyWarm", parent=styles["BodyText"], fontSize=8.5, textColor=COL_INK, leading=12)
     muted_st = ParagraphStyle("MutedWarm", parent=styles["BodyText"], fontSize=8, textColor=COL_MUTED, leading=11)
 
     h = report["header"]
@@ -297,14 +286,19 @@ def render_report_pdf(report: dict[str, Any], evidence_dir: Path) -> bytes:
 
     # Header
     story.append(Paragraph("SentinelAI — Surveillance Report", title_st))
-    story.append(Paragraph(f"Report ID: <b>{h['report_id']}</b> &nbsp;·&nbsp; Scope: <b>{h['scope'].replace('_', ' ')}</b>", muted_st))
+    story.append(
+        Paragraph(
+            f"Report ID: <b>{h['report_id']}</b> &nbsp;·&nbsp; Scope: <b>{h['scope'].replace('_', ' ')}</b> &nbsp;·&nbsp; Text-only (no images)",
+            muted_st,
+        )
+    )
     story.append(Spacer(1, 6))
 
     meta_tbl = Table(
         [
             ["Camera / File", h["camera_name"], "Date", h["date"]],
             ["Source / Mode", f"{h['source_type']} ({h['detector_mode']})", "Time Range", h["time_range"]],
-            ["Duration", h["duration_label"], "Generated (UTC)", h["generated_at"][:19].replace("T", " ")],
+            ["Duration", h["duration_label"], "Live FPS", str(sys_info["fps"])],
         ],
         colWidths=[28 * mm, 64 * mm, 28 * mm, 58 * mm],
     )
@@ -316,20 +310,19 @@ def render_report_pdf(report: dict[str, Any], evidence_dir: Path) -> bytes:
         ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
         ("TEXTCOLOR", (0, 0), (-1, -1), COL_INK),
         ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
     ]))
     story.append(meta_tbl)
 
-    # Summary
+    # 1. Summary (4 key numbers)
     story.append(Paragraph("Summary", h2_st))
     sum_tbl = Table(
         [
-            ["Total Events", "Unique Tracked IDs*", "Peak People Count", "Live FPS"],
-            [str(s["total_events"]), str(s["unique_tracked_ids"]), str(s["peak_people_count"]), str(sys_info["fps"])],
+            ["Tracked IDs*", "Peak People", "Total Events", "Critical Alerts"],
+            [str(s["unique_tracked_ids"]), str(s["peak_people_count"]), str(s["total_events"]), str(s["critical_alerts"])],
         ],
-        colWidths=[44 * mm, 46 * mm, 44 * mm, 44 * mm],
+        colWidths=[44.5 * mm, 44.5 * mm, 44.5 * mm, 44.5 * mm],
     )
     sum_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), COL_SUBTLE),
@@ -340,7 +333,8 @@ def render_report_pdf(report: dict[str, Any], evidence_dir: Path) -> bytes:
         ("TEXTCOLOR", (0, 0), (-1, 0), COL_MUTED),
         ("FONTSIZE", (0, 1), (-1, 1), 13),
         ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
-        ("TEXTCOLOR", (0, 1), (-1, 1), COL_INK),
+        ("TEXTCOLOR", (0, 1), (2, 1), COL_INK),
+        ("TEXTCOLOR", (3, 1), (3, 1), COL_CRITICAL if s["critical_alerts"] > 0 else COL_INK),
         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
         ("TOPPADDING", (0, 0), (-1, -1), 5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
@@ -348,21 +342,11 @@ def render_report_pdf(report: dict[str, Any], evidence_dir: Path) -> bytes:
     story.append(sum_tbl)
     story.append(Spacer(1, 3))
     story.append(Paragraph(f"* {s['tracked_ids_note']}", muted_st))
-    story.append(Spacer(1, 4))
 
-    by_type_str = ", ".join(f"{k}: {v}" for k, v in s["events_by_type"].items()) or "None"
-    by_sev_str = ", ".join(f"{k.upper()}: {v}" for k, v in s["events_by_severity"].items()) or "None"
-    objs_str = ", ".join(s["objects_detected"]) or "None recorded"
-    wpn_str = ", ".join(s["possible_weapons_detected"]) or "None recorded"
-    story.append(Paragraph(f"<b>Events by type:</b> {by_type_str}", body_st))
-    story.append(Paragraph(f"<b>Events by severity:</b> {by_sev_str}", body_st))
-    story.append(Paragraph(f"<b>Objects detected:</b> {objs_str}", body_st))
-    story.append(Paragraph(f"<b>Possible weapons detected:</b> {wpn_str}", body_st))
-
-    # Event Timeline
-    story.append(Paragraph("Event Timeline", h2_st))
+    # 2. Event Table (no images)
+    story.append(Paragraph("Event Table", h2_st))
     if not report["events"]:
-        empty_tbl = Table([["No events recorded for the selected scope."]], colWidths=[178 * mm])
+        empty_tbl = Table([["No events recorded"]], colWidths=[178 * mm])
         empty_tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, -1), COL_SUBTLE),
             ("BOX", (0, 0), (-1, -1), 0.6, COL_BORDER),
@@ -374,12 +358,12 @@ def render_report_pdf(report: dict[str, Any], evidence_dir: Path) -> bytes:
         ]))
         story.append(empty_tbl)
     else:
-        rows: list[list[Any]] = [["Time", "Event", "Track(s)", "Severity", "Conf.", "Rule / Model", "Status"]]
+        rows: list[list[Any]] = [["Time", "Event", "Track ID", "Severity", "Conf.", "Status"]]
         style_cmds: list[Any] = [
             ("BACKGROUND", (0, 0), (-1, 0), COL_SUBTLE),
             ("TEXTCOLOR", (0, 0), (-1, 0), COL_MUTED),
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
             ("BOX", (0, 0), (-1, -1), 0.6, COL_BORDER),
             ("INNERGRID", (0, 0), (-1, -1), 0.4, COL_BORDER),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -388,59 +372,39 @@ def render_report_pdf(report: dict[str, Any], evidence_dir: Path) -> bytes:
         ]
         for r_idx, e in enumerate(report["events"], start=1):
             t_label = _fmt_mmss(e["media_time_s"]) if e["media_time_s"] is not None else e["timestamp"][11:19]
+            ev_desc = e["label"]
+            g = e.get("gemini_review")
+            if g:
+                flag = " (DISAGREEMENT)" if g.get("disagreement") else ""
+                ev_desc += f"<br/><font color='#6B675E' size='7'>Gemini review: {g['verdict']}{flag}</font>"
             rows.append([
                 t_label,
-                Paragraph(e["label"], body_st),
+                Paragraph(ev_desc, body_st),
                 ",".join(f"#{tid}" for tid in e["track_ids"]) or "—",
                 e["severity"].upper(),
                 f"{int(round(e['confidence'] * 100))}%",
-                e["rule_or_model"],
                 e["operator_status"].replace("_", " "),
             ])
             style_cmds.append(("TEXTCOLOR", (3, r_idx), (3, r_idx), _severity_color(e["severity"])))
             style_cmds.append(("FONTNAME", (3, r_idx), (3, r_idx), "Helvetica-Bold"))
 
-        ev_tbl = Table(rows, colWidths=[18 * mm, 44 * mm, 18 * mm, 20 * mm, 14 * mm, 38 * mm, 26 * mm], repeatRows=1)
+        ev_tbl = Table(rows, colWidths=[20 * mm, 76 * mm, 20 * mm, 22 * mm, 14 * mm, 26 * mm], repeatRows=1)
         ev_tbl.setStyle(TableStyle(style_cmds))
         story.append(ev_tbl)
 
-        # Event Snapshots & Gemini Review (separate from local result)
-        story.append(Paragraph("Event Snapshots & Secondary AI Review", h2_st))
-        for e in report["events"]:
-            snap_cell: Any = Paragraph("No snapshot", muted_st)
-            if e.get("snapshot_path"):
-                sp = evidence_dir / Path(e["snapshot_path"]).name
-                if sp.exists():
-                    try:
-                        snap_cell = RLImage(str(sp), width=52 * mm, height=34 * mm, kind="proportional")
-                    except Exception:
-                        snap_cell = Paragraph("Snapshot unreadable", muted_st)
+    # 3. Detected Objects & Possible Weapons
+    obj_block: list[Any] = [Paragraph("Detected Objects & Possible Weapons", h2_st)]
+    objs_str = ", ".join(s["objects_detected"]) or "None recorded"
+    wpn_str = ", ".join(s["possible_weapons_detected"]) or "None recorded"
+    by_type_str = ", ".join(f"{k}: {v}" for k, v in s["events_by_type"].items()) or "None"
+    by_sev_str = ", ".join(f"{k.upper()}: {v}" for k, v in s["events_by_severity"].items()) or "None"
+    obj_block.append(Paragraph(f"<b>Objects detected:</b> {objs_str}", body_st))
+    obj_block.append(Paragraph(f"<b>Possible weapons:</b> {wpn_str}", body_st))
+    obj_block.append(Paragraph(f"<b>Events by type:</b> {by_type_str}", body_st))
+    obj_block.append(Paragraph(f"<b>Events by severity:</b> {by_sev_str}", body_st))
+    story.append(KeepTogether(obj_block))
 
-            g = e.get("gemini_review")
-            g_text = (
-                f"<b>Gemini review:</b> {g['verdict']}"
-                f"{' (DISAGREEMENT — review)' if g.get('disagreement') else ''} — {g.get('reason', '')}"
-                if g
-                else "<b>Gemini review:</b> Not run / disabled"
-            )
-            details = (
-                f"<b>#{e['alert_id']} {e['label']}</b> ({e['severity'].upper()}) — "
-                f"Status: {e['operator_status'].replace('_', ' ')}<br/>"
-                f"{e['summary']}<br/>"
-                f"{g_text}"
-            )
-            card_tbl = Table([[snap_cell, Paragraph(details, body_st)]], colWidths=[56 * mm, 122 * mm])
-            card_tbl.setStyle(TableStyle([
-                ("BOX", (0, 0), (-1, -1), 0.5, COL_BORDER),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-            ]))
-            story.append(KeepTogether([card_tbl, Spacer(1, 4)]))
-
-    # System Info
+    # 4. System Information & Limitations
     sys_block: list[Any] = [Paragraph("System Information", h2_st)]
     m_rows = [["Model", "Provider", "Version", "Status"]]
     for m in sys_info["models"]:
@@ -462,12 +426,10 @@ def render_report_pdf(report: dict[str, Any], evidence_dir: Path) -> bytes:
             f"<b>Unavailable / proxy features:</b> {', '.join(sys_info['unavailable_or_proxy_features'])}",
             muted_st,
         ))
-    story.append(KeepTogether(sys_block))
-
-    # Limitations
-    story.append(Paragraph("Limitations", h2_st))
+    sys_block.append(Paragraph("Limitations", h2_st))
     for lim in report["limitations"]:
-        story.append(Paragraph(f"• {lim}", muted_st))
+        sys_block.append(Paragraph(f"• {lim}", muted_st))
+    story.append(KeepTogether(sys_block))
 
     doc.build(story)
     return buf.getvalue()

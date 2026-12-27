@@ -135,7 +135,9 @@ def test_reports_with_and_without_events_and_pdf_export():
             assert j_ev.status_code == 200
             d_ev = j_ev.json()
             assert d_ev["summary"]["total_events"] == 2
+            assert d_ev["summary"]["critical_alerts"] == 1
             assert d_ev["summary"]["unique_tracked_ids"] == 2
+            assert "snapshot_path" not in d_ev["events"][0]
             assert "person" in d_ev["summary"]["objects_detected"]
             assert any("knife" in w.lower() for w in d_ev["summary"]["possible_weapons_detected"])
             assert d_ev["events"][0]["gemini_review"]["verdict"] == "confirmed"
@@ -145,6 +147,7 @@ def test_reports_with_and_without_events_and_pdf_export():
             pdf_ev = client.get(f"/api/cameras/{cid_ev}/report?scope=video&format=pdf", headers=headers)
             assert pdf_ev.status_code == 200
             assert pdf_ev.content.startswith(b"%PDF")
+            assert b"/Subtype /Image" not in pdf_ev.content
             (samples_dir / "report_with_events.pdf").write_bytes(pdf_ev.content)
 
             csv_ev = client.get(f"/api/cameras/{cid_ev}/report?scope=video&format=csv", headers=headers)
