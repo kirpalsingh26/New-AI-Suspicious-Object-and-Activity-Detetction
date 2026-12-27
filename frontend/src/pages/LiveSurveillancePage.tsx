@@ -1,11 +1,11 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { Plus, Trash2, Upload, Video, VideoOff } from 'lucide-react';
-import { Alert, apiFetch, authMediaUrl, Camera, User } from '../api/client';
+import { apiFetch, authMediaUrl, Camera, User } from '../api/client';
 import { ABLoopTimeline, PlaybackState } from '../components/ABLoopTimeline';
 import { InlineSurveillanceReport } from '../components/InlineSurveillanceReport';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusBox';
-import { Badge, Button, Card, CardHeader, Modal, Toggle } from '../components/ui';
+import { Badge, Button, Card, Modal, Toggle } from '../components/ui';
 
 interface LiveState {
   camera_id: number;
@@ -58,7 +58,6 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const [cameras, setCameras] = useState<Camera[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [liveState, setLiveState] = useState<LiveState | null>(null);
-  const [recentAlerts, setRecentAlerts] = useState<Alert[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showAdd, setShowAdd] = useState(false);
@@ -85,12 +84,8 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const loadCameras = async () => {
     setError('');
     try {
-      const [list, inc] = await Promise.all([
-        apiFetch<Camera[]>('/api/cameras'),
-        apiFetch<{ items: Alert[] }>('/api/incidents?page=1&page_size=10'),
-      ]);
+      const list = await apiFetch<Camera[]>('/api/cameras');
       setCameras(list);
-      setRecentAlerts(inc.items);
       if (selectedId === null && list.length > 0) setSelectedId(list[0].id);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load cameras');
@@ -107,12 +102,8 @@ export function LiveSurveillancePage({ user }: { user: User }) {
     if (selectedId === null) return;
     const poll = async () => {
       try {
-        const [st, inc] = await Promise.all([
-          apiFetch<LiveState>(`/api/cameras/${selectedId}/state`),
-          apiFetch<{ items: Alert[] }>('/api/incidents?page=1&page_size=10'),
-        ]);
+        const st = await apiFetch<LiveState>(`/api/cameras/${selectedId}/state`);
         setLiveState(st);
-        setRecentAlerts(inc.items);
       } catch {
         // ignore transient poll error
       }
@@ -232,9 +223,8 @@ export function LiveSurveillancePage({ user }: { user: User }) {
           />
         </Card>
       ) : (
-        <div className="grid xl:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
-          {/* Left: Large video + camera pills + simple toggles */}
-          <div className="space-y-4 min-w-0">
+        <div className="space-y-4 min-w-0">
+          {/* Full-width video + camera pills + simple toggles */}
             {/* Camera switcher strip */}
             <div className="flex flex-wrap items-center gap-2">
               {cameras.map((cam) => {
@@ -368,34 +358,6 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                 </div>
               )}
             </Card>
-          </div>
-
-          {/* Right: Narrow alert list */}
-          <Card className="xl:sticky xl:top-6">
-            <CardHeader
-              title="Recent alerts"
-              subtitle="Live feed across cameras"
-            />
-            {recentAlerts.length === 0 ? (
-              <p className="text-[13px] text-muted py-4">No alerts triggered yet.</p>
-            ) : (
-              <div className="divide-y divide-line">
-                {recentAlerts.map((a) => (
-                  <div key={a.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-[13.5px] font-medium text-ink leading-snug">{a.title}</span>
-                      <SeverityBadge value={a.severity} />
-                    </div>
-                    <p className="text-[12.5px] text-muted line-clamp-2">{a.message}</p>
-                    <div className="text-[11.5px] text-muted flex items-center justify-between pt-0.5">
-                      <span>Cam {a.camera_id}</span>
-                      <span>{new Date(a.created_at).toLocaleTimeString()}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
         </div>
       )}
 
