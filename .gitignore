@@ -24,13 +24,13 @@ data/samples/*
 *.db-shm
 *.db-wal
 
-# Models / weights (downloaded or trained)
-ml/models/*.pt
+# Models / weights (include ml/models so clones work out of the box)
 ml/models/*.onnx
-ml/models/*.task
 ml/models/*.joblib
 !ml/models/.gitkeep
 *.pt
+!ml/models/*.pt
+!ml/models/*.task
 
 # User dataset folder (keep untouched, ignore huge files if added)
 Dataset/
