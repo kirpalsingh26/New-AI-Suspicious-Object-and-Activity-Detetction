@@ -1,0 +1,79 @@
+SentinelAI - Windows Setup Guide
+=================================
+
+OPTION A: Already Cloned? (Just get the models & restart)
+---------------------------------------------------------
+1. Open PowerShell and run:
+
+    cd "C:\Users\Public\New-AI-Suspicious-Object-and-Activity-Detetction"
+    git pull origin main
+
+   (This automatically downloads all 11 model files into ml\models\.)
+
+2. Stop the old backend window (press Ctrl+C), then restart it:
+
+    .\.venv\Scripts\Activate.ps1
+    $env:PYTHONPATH="backend"
+    uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+3. Refresh http://localhost:5173 in your browser.
+   Detector, Pose, Hands, Face, Weapons, and Aerial Detector will now be available.
+
+
+OPTION B: Setting Up From Scratch (Windows)
+-------------------------------------------
+BEFORE YOU START - Install these 3 programs:
+1. Python 3.12  -> https://www.python.org/downloads/
+   (IMPORTANT: tick "Add Python to PATH" during installation)
+2. Node.js 18+  -> https://nodejs.org/
+3. Git          -> https://git-scm.com/downloads
+
+STEP 1 - Clone the project (all models are included automatically)
+    git clone https://github.com/kirpalsingh26/New-AI-Suspicious-Object-and-Activity-Detetction.git
+    cd New-AI-Suspicious-Object-and-Activity-Detetction
+
+STEP 2 - Create your .env file
+    Copy-Item .env.example .env
+    notepad .env
+
+    Set ADMIN_USERNAME, ADMIN_PASSWORD, and JWT_SECRET.
+    Leave GEMINI_API_KEY blank if you don't need Gemini verification.
+    Save and close Notepad.
+
+STEP 3 - Install Python & Node packages
+    py -3.12 -m venv .venv
+    .\.venv\Scripts\Activate.ps1
+    pip install -r backend\requirements.txt
+    cd frontend
+    npm install
+    cd ..
+
+    (If PowerShell blocks Activate.ps1, run this once and try again:
+     Set-ExecutionPolicy -Scope CurrentUser RemoteSigned)
+
+STEP 4 - Start the app (open TWO PowerShell windows in the project folder)
+
+  Window 1 (Backend):
+    .\.venv\Scripts\Activate.ps1
+    $env:PYTHONPATH="backend"
+    uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+  Window 2 (Frontend):
+    cd frontend
+    npm run dev
+
+STEP 5 - Open in your browser
+    http://localhost:5173
+
+    Log in with the ADMIN_USERNAME and ADMIN_PASSWORD from your .env file.
+
+
+NOTES & QUICK TIPS
+------------------
+- "Actions" and "Anomaly" showing "Unavailable" is NORMAL (not trained yet).
+- "Gemini Verifier" stays disabled unless you add GEMINI_API_KEY in .env
+  and turn it on in Settings.
+- Webcam not working? Allow Camera permission in Windows Settings.
+- Photo upload error? Use JPG, PNG, or WEBP (not HEIC).
+- Fresh database reset? Stop the backend and delete data\surveillance.db.
+- Need to verify models? Check http://127.0.0.1:8000/api/models

@@ -1,0 +1,37 @@
+# 1. Install prerequisites (skip if already installed)
+winget install --id Python.Python.3.12 -e
+winget install --id OpenJS.NodeJS.LTS -e
+winget install --id Git.Git -e
+
+# 2. Clone the repository and open the project folder
+git clone https://github.com/kirpalsingh26/New-AI-Suspicious-Object-and-Activity-Detetction.git
+cd New-AI-Suspicious-Object-and-Activity-Detetction
+
+# 3. Create and open the .env file
+Copy-Item .env.example .env
+notepad .env
+
+# 4. Allow PowerShell to activate virtual environments
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+
+# 5. Create and activate the Python 3.12 virtual environment
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# 6. Install backend Python packages
+python -m pip install --upgrade pip
+pip install -r backend\requirements.txt
+
+# 7. Install frontend Node packages
+cd frontend
+npm install
+cd ..
+
+# 8. Start Backend (PowerShell Window 1)
+.\.venv\Scripts\Activate.ps1
+$env:PYTHONPATH="backend"
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+# 9. Start Frontend (PowerShell Window 2)
+cd frontend
+npm run dev
