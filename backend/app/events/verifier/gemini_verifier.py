@@ -13,9 +13,54 @@ from pydantic import BaseModel, Field, ValidationError
 from app.core.config import config_manager, env_settings
 from app.db.database import SessionLocal
 from app.db.models import Alert
+from app.services.gemini_gateway import GeminiGateway, gemini_gateway
 from app.vision.types import ModelHealth
 
 logger = logging.getLogger(__name__)
+
+
+class LiveGeminiPersonResult(BaseModel):
+    weapon: Literal["none", "gun", "knife", "other", "uncertain"] = Field(
+        description="Visible weapon class held or carried by this person: none, gun, knife, other, or uncertain."
+    )
+    holder: str = Field(
+        description="Holder identifier matching the provided local track label when possible (e.g., 'person #1'), or 'person left'/'untracked'."
+    )
+    action: str = Field(
+        description="Observable physical action (e.g., standing, walking, holding object, pointing, aiming, waving, fighting, uncertain)."
+    )
+    reason: str = Field(
+        description="Short factual rationale based strictly on visible pixels."
+    )
+
+
+class LiveGeminiCheckSchema(BaseModel):
+    persons: list[LiveGeminiPersonResult] = Field(
+        default_factory=list,
+        description="Strictly ONE entry per visible person in the burst frames.",
+    )
+    summary: str = Field(
+        default="",
+        description="One-sentence factual summary of the scene.",
+    )
+
+
+def _canonical_weapon_bucket(label: str) -> str:
+    low = (label or "").strip().lower()
+    if not low or low in {"none", "nothing", "no weapon", "empty"}:
+        return "none"
+    if any(t in low for t in ("gun", "handgun", "pistol", "rifle", "shotgun", "firearm", "revolver")):
+        return "gun"
+    if any(t in low for t in ("knife", "blade", "dagger", "sword", "machete")):
+        return "knife"
+    if "uncertain" in low or "review" in low or "possible" in low:
+        return "uncertain"
+    if any(t in low for t in ("bat", "club", "axe", "scissor", "stick", "rod", "weapon", "other")):
+        return "other"
+    return "none"
+
+
+_WEAPON_PRIORITY = {"gun": 4, "knife": 3, "other": 2, "uncertain": 1, "none": 0}
 
 
 class GeminiVerdictSchema(BaseModel):
@@ -101,27 +146,29 @@ class GeminiVerifier:
     - Returns explicit 'AI review unavailable' on missing key, errors, timeouts, rate limits, or invalid JSON.
     """
 
-    def __init__(self, client_factory: Callable[[str, int], Any] | None = None) -> None:
+    def __init__(self, client_factory: Callable[[str, int], Any] | None = None, gateway: GeminiGateway | None = None) -> None:
         self._lock = threading.Lock()
         self._client_factory = client_factory
-        self._daily_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        self._daily_calls = 0
+        # Route ALL calls through GeminiGateway (never instantiate genai.Client here)
+        self.gateway = gateway if gateway is not None else (
+            GeminiGateway(client_factory=client_factory) if client_factory is not None else gemini_gateway
+        )
         self._last_event_ts: dict[str, float] = {}
 
     def _cfg(self) -> dict[str, Any]:
         return config_manager.get("models.gemini_verifier", {}) or {}
 
-    def _refresh_day(self) -> None:
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        if today != self._daily_date:
-            self._daily_date = today
-            self._daily_calls = 0
+    def daily_call_limit(self) -> int:
+        return self.gateway.daily_call_limit()
+
+    def daily_calls_used(self) -> int:
+        return int(self.gateway.quota_snapshot()["calls_used"])
 
     def remaining_daily_calls(self) -> int:
-        with self._lock:
-            self._refresh_day()
-            limit = int(self._cfg().get("daily_call_limit", 50))
-            return max(0, limit - self._daily_calls)
+        return int(self.gateway.quota_snapshot()["remaining_calls"])
+
+    def quota_snapshot(self) -> dict[str, Any]:
+        return self.gateway.quota_snapshot()
 
     def _unavailable(self, reason: str, model: str | None = None, frames_sent: int = 0) -> dict[str, Any]:
         return {
@@ -137,17 +184,6 @@ class GeminiVerifier:
             "disagreement": False,
         }
 
-    def _create_client(self, api_key: str, timeout_seconds: int) -> Any:
-        if self._client_factory is not None:
-            return self._client_factory(api_key, timeout_seconds)
-        from google import genai
-        from google.genai import types
-
-        return genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=max(1000, int(timeout_seconds * 1000))),
-        )
-
     def verify_frames(
         self,
         event_type: str,
@@ -155,6 +191,7 @@ class GeminiVerifier:
         frames: list[np.ndarray],
         cooldown_key: str | None = None,
         force: bool = False,
+        purpose: str = "alert_verify",
     ) -> dict[str, Any]:
         cfg = self._cfg()
         model_id = str(cfg.get("model", "gemini-3.8-flash"))
@@ -162,31 +199,22 @@ class GeminiVerifier:
         if not force and not bool(cfg.get("enabled", False)):
             return self._unavailable("Gemini second-stage verifier is disabled in settings.", model=model_id)
 
-        api_key = (env_settings.gemini_api_key or "").strip()
-        if not api_key:
-            return self._unavailable("GEMINI_API_KEY is not configured in .env.", model=model_id)
-
         max_frames = max(4, min(8, int(cfg.get("max_frames", 6))))
-        daily_limit = int(cfg.get("daily_call_limit", 50))
         cooldown_s = float(cfg.get("per_event_cooldown_seconds", 30))
         timeout_s = int(cfg.get("timeout_seconds", 15))
         blur_before = bool(cfg.get("blur_faces_before_upload", True))
 
         now = time.time()
         ckey = cooldown_key or event_type
-        with self._lock:
-            self._refresh_day()
-            if not force and self._daily_calls >= daily_limit:
-                return self._unavailable(f"Daily Gemini call limit reached ({daily_limit}/day).", model=model_id)
-            if not force:
+        if not force:
+            with self._lock:
                 last = self._last_event_ts.get(ckey)
                 if last is not None and (now - last) < cooldown_s:
                     return self._unavailable(
                         f"Skipped due to per-event cooldown ({cooldown_s:.0f}s).",
                         model=model_id,
                     )
-            self._daily_calls += 1
-            self._last_event_ts[ckey] = now
+                self._last_event_ts[ckey] = now
 
         sampled = _sample_key_frames(frames, max_frames)
         if not sampled:
@@ -201,59 +229,42 @@ class GeminiVerifier:
         if not jpeg_parts:
             return self._unavailable("Failed encoding key frames for review.", model=model_id)
 
+        from google.genai import types
+
         prompt = build_verification_prompt(event_type, event_label, len(jpeg_parts))
-        t0 = time.perf_counter()
-        try:
-            from google.genai import types
+        contents: list[Any] = [prompt]
+        for jb in jpeg_parts:
+            contents.append(types.Part.from_bytes(data=jb, mime_type="image/jpeg"))
 
-            client = self._create_client(api_key, timeout_s)
-            contents: list[Any] = [prompt]
-            for jb in jpeg_parts:
-                contents.append(types.Part.from_bytes(data=jb, mime_type="image/jpeg"))
+        gw_res = self.gateway.generate_json(
+            purpose=purpose,
+            contents=contents,
+            response_schema=GeminiVerdictSchema,
+            model=model_id,
+            temperature=0.1,
+            timeout_seconds=timeout_s,
+            max_requests=1,
+            allow_retry=False,
+        )
+        if not gw_res.ok:
+            return self._unavailable(gw_res.reason, model=model_id, frames_sent=len(jpeg_parts))
 
-            response = client.models.generate_content(
-                model=model_id,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=GeminiVerdictSchema,
-                    temperature=0.1,
-                ),
-            )
-            latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            raw_text = getattr(response, "text", None) or ""
-            parsed = GeminiVerdictSchema.model_validate_json(raw_text)
-
-            disagreement = parsed.verdict in {"rejected", "uncertain"}
-            return {
-                "status": "completed",
-                "verdict": parsed.verdict,
-                "display": parsed.verdict,
-                "description": parsed.description,
-                "visible_objects": parsed.visible_objects,
-                "reason": parsed.reason,
-                "model": model_id,
-                "frames_sent": len(jpeg_parts),
-                "faces_blurred_before_upload": blur_before,
-                "latency_ms": latency_ms,
-                "disagreement": disagreement,
-            }
-        except ValidationError as exc:
-            logger.warning("Gemini returned invalid structured JSON: %s", exc)
-            return self._unavailable("Invalid structured response from Gemini.", model=model_id, frames_sent=len(jpeg_parts))
-        except Exception as exc:
-            msg = str(exc)
-            low = msg.lower()
-            if "429" in msg or "rate" in low or "quota" in low:
-                reason = "Rate limit or quota reached."
-            elif "timeout" in low or "timed out" in low or "deadline" in low:
-                reason = "Request timed out."
-            elif "connection" in low or "network" in low or "dns" in low or "resolve" in low:
-                reason = "No internet connection or API unreachable."
-            else:
-                reason = f"Verification error: {type(exc).__name__}"
-            logger.warning("Gemini verification unavailable: %s", reason)
-            return self._unavailable(reason, model=model_id, frames_sent=len(jpeg_parts))
+        parsed = GeminiVerdictSchema.model_validate_json(gw_res.text)
+        disagreement = parsed.verdict in {"rejected", "uncertain"}
+        return {
+            "status": "completed",
+            "verdict": parsed.verdict,
+            "display": parsed.verdict,
+            "description": parsed.description,
+            "visible_objects": parsed.visible_objects,
+            "reason": parsed.reason,
+            "model": model_id,
+            "frames_sent": len(jpeg_parts),
+            "faces_blurred_before_upload": blur_before,
+            "latency_ms": gw_res.latency_ms,
+            "total_tokens": gw_res.total_tokens,
+            "disagreement": disagreement,
+        }
 
     def verify_alert_async(
         self,
@@ -319,12 +330,11 @@ class GeminiVerifier:
         cfg = self._cfg()
         if not bool(cfg.get("enabled", False)) or crop_frame is None or crop_frame.size == 0:
             return False
-        now = time.monotonic()
+        now = time.time()
         cooldown = float(cfg.get("per_event_cooldown_seconds", 30))
         with self._lock:
-            self._refresh_day()
-            limit = int(cfg.get("daily_call_limit", 50))
-            if self._daily_calls >= limit:
+            snap = self.gateway.quota_snapshot()
+            if snap["remaining_calls"] <= 0 or snap["minute_calls_remaining"] <= 0:
                 return False
             last = self._last_event_ts.get(candidate_key)
             if last is not None and (now - last) < cooldown:
@@ -337,6 +347,8 @@ class GeminiVerifier:
                 event_label=label,
                 frames=[crop_frame.copy()],
                 cooldown_key=None,
+                force=True,
+                purpose="weapon_candidate",
             )
             if on_complete:
                 try:
@@ -346,6 +358,270 @@ class GeminiVerifier:
 
         threading.Thread(target=_worker, name=f"gemini-cand-{abs(hash(candidate_key)) % 10000}", daemon=True).start()
         return True
+
+    def check_live_burst(
+        self,
+        frames: list[np.ndarray],
+        local_persons: list[dict[str, Any]],
+        trigger_reason: str = "interval",
+        cooldown_key: str | None = None,
+        cooldown_seconds: float | None = None,
+        reference_examples: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Run a structured live burst check returning ONE weapon/action answer per person.
+
+        Never writes any image to disk. Shares the persistent daily call limit.
+        Returns explicit display='AI unavailable' on missing key, quota exhaustion, timeouts, or errors.
+        """
+        cfg = self._cfg()
+        model_id = str(cfg.get("model", "gemini-3.8-flash"))
+        quota = self.quota_snapshot()
+
+        if not frames:
+            return {
+                "status": "unavailable",
+                "display": "AI unavailable",
+                "reason": "No burst frames available.",
+                "persons": [],
+                "disagreements_count": 0,
+                "summary": "",
+                "model": model_id,
+                "frames_sent": 0,
+                "latency_ms": None,
+                **quota,
+            }
+
+        max_burst = max(2, min(6, int(cfg.get("live_burst_frames", 4))))
+        cooldown_s = float(cooldown_seconds if cooldown_seconds is not None else cfg.get("live_check_cooldown_seconds", 15))
+        timeout_s = int(cfg.get("timeout_seconds", 15))
+        blur_before = bool(cfg.get("blur_faces_before_upload", True))
+
+        now = time.time()
+        ckey = cooldown_key or "live_default"
+        with self._lock:
+            last = self._last_event_ts.get(ckey)
+            if last is not None and (now - last) < cooldown_s:
+                rem_cd = round(cooldown_s - (now - last), 1)
+                return {
+                    "status": "cooldown",
+                    "display": f"Cooldown ({rem_cd}s)",
+                    "reason": f"Waiting for cooldown ({rem_cd}s remaining).",
+                    "persons": [],
+                    "disagreements_count": 0,
+                    "summary": "",
+                    "model": model_id,
+                    "frames_sent": 0,
+                    "latency_ms": None,
+                    **self.quota_snapshot(),
+                }
+            self._last_event_ts[ckey] = now
+
+        # Evenly sample short burst (never every frame)
+        if len(frames) > max_burst:
+            idxs = np.linspace(0, len(frames) - 1, num=max_burst, dtype=int)
+            sampled = [frames[int(i)] for i in idxs]
+        else:
+            sampled = list(frames)
+
+        jpeg_parts: list[bytes] = []
+        for f in sampled:
+            proc = _blur_faces(f) if blur_before else f
+            jb = _encode_jpeg_bytes(proc, max_dim=768)
+            if jb:
+                jpeg_parts.append(jb)
+
+        if not jpeg_parts:
+            return {
+                "status": "unavailable",
+                "display": "AI unavailable",
+                "reason": "Failed encoding burst frames.",
+                "persons": [],
+                "disagreements_count": 0,
+                "summary": "",
+                "model": model_id,
+                "frames_sent": 0,
+                "latency_ms": None,
+                **self.quota_snapshot(),
+            }
+
+        person_lines = []
+        for lp in local_persons:
+            tid = lp.get("track_id")
+            lw = lp.get("local_weapon") or "none"
+            act = lp.get("activity") or "unknown"
+            person_lines.append(f"- person #{tid} (local activity hint: {act})")
+        if not person_lines:
+            person_lines.append("- No person track IDs provided; return one entry per visibly present person or an empty list.")
+
+        prompt_parts = [
+            f"You are inspecting a short burst of {len(jpeg_parts)} sequential live-camera frames (trigger: {trigger_reason}).",
+            "Tracked persons detected locally:",
+            *person_lines,
+            "",
+            "Rules:",
+            "- Return strictly JSON matching the schema.",
+            "- Return strictly ONE entry per visible person in `persons`.",
+            "- For `holder`, use the matching label (e.g. 'person #1') if clear, otherwise a neutral spatial description (e.g. 'person left').",
+            "- For `weapon`, choose ONLY from: none, gun, knife, other, uncertain.",
+            "- Do NOT identify individuals or infer demographics, emotion, or intent.",
+            "- If blurred/occluded/ambiguous, choose 'uncertain' and state why in `reason`.",
+        ]
+        if reference_examples:
+            prompt_parts.append("\nApproved reference examples from the user's trainer memory:")
+            for ex in reference_examples[:4]:
+                prompt_parts.append(
+                    f"- Label: {ex.get('label', 'unknown')} | Notes: {ex.get('description', '')[:160]}"
+                )
+        prompt = "\n".join(prompt_parts)
+
+        from google.genai import types
+
+        contents: list[Any] = [prompt]
+        if reference_examples:
+            for ex in reference_examples[:4]:
+                rb = ex.get("image_bytes")
+                if rb:
+                    contents.append(f"[Reference example: {ex.get('label', 'unknown')}]")
+                    contents.append(types.Part.from_bytes(data=rb, mime_type="image/jpeg"))
+        for jb in jpeg_parts:
+            contents.append(types.Part.from_bytes(data=jb, mime_type="image/jpeg"))
+
+        gw_res = self.gateway.generate_json(
+            purpose="live_camera_check",
+            contents=contents,
+            response_schema=LiveGeminiCheckSchema,
+            model=model_id,
+            temperature=0.1,
+            timeout_seconds=timeout_s,
+            max_requests=1,
+            allow_retry=False,
+        )
+        if not gw_res.ok:
+            return {
+                "status": "unavailable",
+                "display": "AI unavailable",
+                "reason": gw_res.reason,
+                "persons": [],
+                "disagreements_count": 0,
+                "summary": "",
+                "model": model_id,
+                "frames_sent": len(jpeg_parts),
+                "latency_ms": gw_res.latency_ms,
+                **self.quota_snapshot(),
+            }
+
+        latency_ms = gw_res.latency_ms
+        parsed = LiveGeminiCheckSchema.model_validate_json(gw_res.text)
+
+        # Enforce strictly ONE answer per holder
+        try:
+            deduped: dict[str, dict[str, Any]] = {}
+            local_by_holder: dict[str, dict[str, Any]] = {}
+            for lp in local_persons:
+                key = f"person #{lp.get('track_id')}"
+                local_by_holder[key] = lp
+
+            for entry in parsed.persons:
+                h_norm = (entry.holder or "unknown").strip().lower()
+                # Normalize "#1" / "track 1" -> "person #1" when possible
+                if h_norm.startswith("#") and h_norm[1:].isdigit():
+                    h_norm = f"person {h_norm}"
+                elif h_norm.startswith("person ") and h_norm.split()[-1].isdigit():
+                    h_norm = f"person #{h_norm.split()[-1]}"
+                item = {
+                    "holder": h_norm,
+                    "weapon": entry.weapon,
+                    "action": entry.action.strip() or "unknown",
+                    "reason": entry.reason.strip(),
+                }
+                prev = deduped.get(h_norm)
+                if prev is None or _WEAPON_PRIORITY.get(item["weapon"], 0) > _WEAPON_PRIORITY.get(prev["weapon"], 0):
+                    deduped[h_norm] = item
+
+            # Align every local person beside its Gemini result and flag disagreements
+            combined_rows: list[dict[str, Any]] = []
+            used_holders: set[str] = set()
+            for lp in local_persons:
+                h_key = f"person #{lp.get('track_id')}"
+                local_raw = str(lp.get("local_weapon") or "none")
+                local_bucket = _canonical_weapon_bucket(local_raw)
+                g_row = deduped.get(h_key)
+                if g_row is not None:
+                    used_holders.add(h_key)
+                elif len(local_persons) == 1 and len(deduped) == 1:
+                    only_k, only_v = next(iter(deduped.items()))
+                    g_row = only_v
+                    used_holders.add(only_k)
+                if g_row is not None:
+                    gem_weapon = g_row["weapon"]
+                    disagree = gem_weapon != local_bucket
+                    combined_rows.append({
+                        "holder": h_key,
+                        "track_id": lp.get("track_id"),
+                        "local_weapon": local_raw,
+                        "local_bucket": local_bucket,
+                        "weapon": gem_weapon,
+                        "action": g_row["action"],
+                        "reason": g_row["reason"],
+                        "disagreement": disagree,
+                    })
+                else:
+                    # Gemini did not mention this person explicitly
+                    disagree = local_bucket != "none"
+                    combined_rows.append({
+                        "holder": h_key,
+                        "track_id": lp.get("track_id"),
+                        "local_weapon": local_raw,
+                        "local_bucket": local_bucket,
+                        "weapon": "uncertain",
+                        "action": "not reported",
+                        "reason": "Person was not clearly matched in Gemini response.",
+                        "disagreement": disagree,
+                    })
+
+            # Include any extra visible persons Gemini saw that local tracker didn't list
+            for hk, gv in deduped.items():
+                if hk in used_holders:
+                    continue
+                combined_rows.append({
+                    "holder": hk,
+                    "track_id": None,
+                    "local_weapon": "not tracked",
+                    "local_bucket": "none",
+                    "weapon": gv["weapon"],
+                    "action": gv["action"],
+                    "reason": gv["reason"],
+                    "disagreement": gv["weapon"] != "none",
+                })
+
+            disagreements_count = sum(1 for r in combined_rows if r["disagreement"])
+            return {
+                "status": "completed",
+                "display": "Disagreement flagged" if disagreements_count else "OK",
+                "reason": "",
+                "persons": combined_rows,
+                "disagreements_count": disagreements_count,
+                "summary": parsed.summary,
+                "model": model_id,
+                "frames_sent": len(jpeg_parts),
+                "faces_blurred_before_upload": blur_before,
+                "latency_ms": latency_ms,
+                **self.quota_snapshot(),
+            }
+        except Exception as exc:
+            logger.warning("Live Gemini post-processing error: %s", type(exc).__name__)
+            return {
+                "status": "unavailable",
+                "display": "AI unavailable",
+                "reason": f"Error: {type(exc).__name__}",
+                "persons": [],
+                "disagreements_count": 0,
+                "summary": "",
+                "model": model_id,
+                "frames_sent": len(jpeg_parts),
+                "latency_ms": latency_ms,
+                **self.quota_snapshot(),
+            }
 
     def health(self) -> ModelHealth:
         cfg = self._cfg()

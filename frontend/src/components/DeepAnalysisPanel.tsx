@@ -36,8 +36,19 @@ interface DeepTimelineRow {
   evidence_frames: EvidenceThumb[];
 }
 
+interface DeepPerson {
+  person_id: number;
+  frames_seen: number;
+  final_label: string;
+  confidence: number;
+  status: 'confirmed' | 'needs review';
+  local_label: string;
+  gemini_label: string;
+  reason: string;
+}
+
 interface DeepState {
-  status: 'idle' | 'running' | 'completed' | 'error';
+  status: 'idle' | 'queued' | 'running' | 'completed' | 'cancelled' | 'error';
   job_id?: string;
   pass_num?: number;
   stage?: string;
@@ -46,7 +57,12 @@ interface DeepState {
   total_frames?: number;
   gemini_status?: string;
   gemini_summary?: string | null;
+  local_only?: boolean;
+  cached?: boolean;
+  queue_position?: number;
+  queue_length?: number;
   final_objects: DeepObject[];
+  final_persons?: DeepPerson[];
   timeline: DeepTimelineRow[];
   error?: string | null;
 }
@@ -92,18 +108,19 @@ export function DeepAnalysisPanel({
   }, [poll]);
 
   useEffect(() => {
-    if (state?.status !== 'running') return;
+    if (state?.status !== 'running' && state?.status !== 'queued') return;
     const id = window.setInterval(poll, 1000);
     return () => window.clearInterval(id);
   }, [state?.status, poll]);
 
-  const startDeep = async () => {
+  const startDeep = async (force = false) => {
     setStarting(true);
     setErr('');
     try {
-      const res = await apiFetch<DeepState>(`/api/cameras/${cameraId}/deep-analysis?use_gemini=true`, {
-        method: 'POST',
-      });
+      const res = await apiFetch<DeepState>(
+        `/api/cameras/${cameraId}/deep-analysis?use_gemini=true&force=${force}`,
+        { method: 'POST' }
+      );
       setState(res);
     } catch (e) {
       setErr(formatDeepAnalysisError(e, 'Failed starting Deep Analysis'));
@@ -112,7 +129,21 @@ export function DeepAnalysisPanel({
     }
   };
 
+  const cancelDeep = async () => {
+    setErr('');
+    try {
+      const res = await apiFetch<DeepState>(`/api/cameras/${cameraId}/deep-analysis/cancel`, {
+        method: 'POST',
+      });
+      setState(res);
+    } catch (e) {
+      setErr(formatDeepAnalysisError(e, 'Failed cancelling Deep Analysis'));
+    }
+  };
+
   const running = state?.status === 'running';
+  const queued = state?.status === 'queued';
+  const active = running || queued;
 
   return (
     <Card padding="lg" className="space-y-4">
@@ -120,19 +151,51 @@ export function DeepAnalysisPanel({
         <div>
           <h2 className="font-display text-[20px] font-semibold text-ink">Deep Analysis (4-pass)</h2>
           <p className="text-[13px] text-muted mt-0.5">
-            Offline every-frame check (imgsz 960 + hand crops + shot detector + blind Gemini review). No image files saved.
+            Runs automatically on video upload with queue, cancel, and SHA-256 caching. Finishes with local models if Gemini is off or over its daily limit. No image files saved.
           </p>
         </div>
         {canEdit && (
-          <Button variant="primary" size="sm" onClick={startDeep} disabled={running || starting}>
-            <ScanSearch className="w-4 h-4" />
-            {running ? 'Analyzing…' : starting ? 'Starting…' : state?.status === 'completed' ? 'Re-run Deep Analysis' : 'Deep Analysis'}
-          </Button>
+          <div className="flex items-center gap-2">
+            {active && (
+              <Button variant="secondary" size="sm" onClick={cancelDeep}>
+                Cancel
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => startDeep(state?.status === 'completed')}
+              disabled={active || starting}
+            >
+              <ScanSearch className="w-4 h-4" />
+              {queued
+                ? `Queued (#${state?.queue_position || 1})`
+                : running
+                ? 'Analyzing…'
+                : starting
+                ? 'Starting…'
+                : state?.status === 'completed'
+                ? 'Re-run Deep Analysis'
+                : 'Deep Analysis'}
+            </Button>
+          </div>
         )}
       </div>
 
       {err && <p className="text-[13px] text-critical">{err}</p>}
       {state?.status === 'error' && <p className="text-[13px] text-critical">Error: {state.error}</p>}
+      {state?.status === 'cancelled' && (
+        <p className="text-[13px] text-muted">Deep Analysis was cancelled.</p>
+      )}
+
+      {queued && (
+        <div className="text-[13px] bg-subtle/60 border border-line rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <span className="text-ink font-medium">
+            {state.stage || `Queued (#${state.queue_position ?? 1} in line)…`}
+          </span>
+          <Badge tone="neutral">Queue: {state.queue_length ?? 1}</Badge>
+        </div>
+      )}
 
       {running && (
         <div className="space-y-2">
@@ -152,16 +215,46 @@ export function DeepAnalysisPanel({
       {state?.status === 'completed' && (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
-            <Badge tone={state.gemini_status === 'completed' ? 'low' : 'neutral'}>
+            <Badge tone={state.gemini_status === 'completed' ? 'low' : 'high'}>
               Gemini: {state.gemini_status || 'unavailable'}
             </Badge>
+            {state.cached && <Badge tone="neutral">Reused saved result</Badge>}
+            {state.local_only && <Badge tone="high">Local models only</Badge>}
             <span>{state.total_frames ?? 0} frames analyzed (no skipping)</span>
           </div>
+
+          {state.local_only && (
+            <p className="text-[12.5px] text-ink bg-subtle/70 border border-high/30 rounded-lg px-3.5 py-2">
+              {state.gemini_status || 'Finished with local models only — Gemini was disabled or over its daily limit.'}
+            </p>
+          )}
 
           {state.gemini_summary && (
             <p className="text-[13.5px] text-ink bg-subtle/60 border border-line rounded-lg px-3.5 py-2.5">
               {state.gemini_summary}
             </p>
+          )}
+
+          {/* Final label per person */}
+          {state.final_persons && state.final_persons.length > 0 && (
+            <div>
+              <CardHeader title="Final label per person" subtitle="One answer per person; 'needs review' when unsure" />
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {state.final_persons.map((p) => (
+                  <div key={p.person_id} className="border border-line rounded-xl p-3 bg-subtle/50 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-ink text-[14px]">Person #{p.person_id}</span>
+                      <Badge tone={p.status === 'confirmed' ? 'low' : 'high'}>{p.status}</Badge>
+                    </div>
+                    <div className="text-[13px] text-ink font-medium">{p.final_label}</div>
+                    <div className="text-[12px] text-muted">
+                      Local: {p.local_label} · Gemini: {p.gemini_label} · {p.frames_seen} frames
+                    </div>
+                    <p className="text-[11.5px] text-muted">{p.reason}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
 
           {/* Final Answer: one label per object across the whole video */}

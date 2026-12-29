@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import routes_auth, routes_cameras, routes_incidents, routes_reports, routes_sensors, routes_system, routes_zones
+from app.api import routes_auth, routes_cameras, routes_incidents, routes_reports, routes_sensors, routes_system, routes_trainer, routes_zones
 from app.core.config import env_settings
 from app.db.database import Base, SessionLocal, engine
 from app.db.seed import seed_default_camera, seed_default_users
@@ -38,6 +38,12 @@ async def lifespan(_app: FastAPI):
             conn.exec_driver_sql("ALTER TABLE alerts ADD COLUMN ai_disagreement BOOLEAN NOT NULL DEFAULT 0")
         if "ai_review_json" not in acols:
             conn.exec_driver_sql("ALTER TABLE alerts ADD COLUMN ai_review_json JSON")
+        gcols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(gemini_usage)").fetchall()]
+        if gcols:
+            if "daily_exhausted" not in gcols:
+                conn.exec_driver_sql("ALTER TABLE gemini_usage ADD COLUMN daily_exhausted BOOLEAN NOT NULL DEFAULT 0")
+            if "retry_not_before_ts" not in gcols:
+                conn.exec_driver_sql("ALTER TABLE gemini_usage ADD COLUMN retry_not_before_ts FLOAT NOT NULL DEFAULT 0")
         conn.commit()
     db = SessionLocal()
     try:
@@ -77,3 +83,4 @@ app.include_router(routes_zones.router)
 app.include_router(routes_incidents.router)
 app.include_router(routes_sensors.router)
 app.include_router(routes_system.router)
+app.include_router(routes_trainer.router)

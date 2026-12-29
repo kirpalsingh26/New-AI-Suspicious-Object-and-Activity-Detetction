@@ -23,6 +23,7 @@ from app.events.rules.engine import RuleEngine
 from app.events.weapon_grouping import WeaponEpisodeTracker
 from app.events.verifier.gemini_verifier import GeminiVerifier
 from app.services.deep_analysis import DeepVideoAnalyzer
+from app.services.trainer import ModelTrainerService
 from app.vision.actions.recognizer import ActionRecognizer
 from app.vision.anomaly.detector import AnomalyDetector
 from app.vision.detect.yolo_detector import YoloDetector
@@ -145,6 +146,206 @@ class CameraPipeline:
         self._last_db_sync: float = 0.0
         self._last_track_save: float = 0.0
 
+        # Feature 1: Live Gemini Camera Check (OFF by default, zero saved snapshots)
+        self._live_gemini_lock = threading.Lock()
+        self.live_gemini_enabled: bool = False
+        self.live_gemini_interval_s: float = float(config_manager.get("models.gemini_verifier.live_check_interval_seconds", 15))
+        self.live_gemini_cooldown_s: float = float(config_manager.get("models.gemini_verifier.live_check_cooldown_seconds", 12))
+        self._live_gemini_burst: deque[np.ndarray] = deque(maxlen=8)
+        self._live_gemini_last_sample_ts: float = 0.0
+        self._live_gemini_last_check_ts: float = 0.0
+        self._live_gemini_inflight: bool = False
+        self._live_gemini_prev_person_ids: set[int] = set()
+        self._live_gemini_prev_weapon_count: int = 0
+        self._live_gemini_state: dict[str, Any] = {
+            "enabled": False,
+            "status": "off",
+            "display": "Off",
+            "sending": False,
+            "trigger_reason": None,
+            "last_checked_at": None,
+            "persons": [],
+            "disagreements_count": 0,
+            "summary": "",
+            "reason": "",
+            "frames_sent": 0,
+            "latency_ms": None,
+            "interval_s": self.live_gemini_interval_s,
+            "cooldown_s": self.live_gemini_cooldown_s,
+        }
+
+    def set_live_gemini(
+        self,
+        enabled: bool,
+        interval_s: float | None = None,
+        cooldown_s: float | None = None,
+    ) -> dict[str, Any]:
+        with self._live_gemini_lock:
+            self.live_gemini_enabled = bool(enabled)
+            if interval_s is not None:
+                self.live_gemini_interval_s = max(5.0, min(300.0, float(interval_s)))
+            if cooldown_s is not None:
+                self.live_gemini_cooldown_s = max(5.0, min(300.0, float(cooldown_s)))
+            self._live_gemini_state["enabled"] = self.live_gemini_enabled
+            self._live_gemini_state["interval_s"] = self.live_gemini_interval_s
+            self._live_gemini_state["cooldown_s"] = self.live_gemini_cooldown_s
+            if not self.live_gemini_enabled:
+                self._live_gemini_burst.clear()
+                self._live_gemini_prev_person_ids.clear()
+                self._live_gemini_prev_weapon_count = 0
+                self._live_gemini_state["status"] = "off"
+                self._live_gemini_state["display"] = "Off"
+                self._live_gemini_state["sending"] = False
+                self._live_gemini_state["reason"] = ""
+            else:
+                self._live_gemini_state["status"] = "idle"
+                self._live_gemini_state["display"] = "Sending frames to Gemini"
+                self._live_gemini_last_check_ts = 0.0
+        snap = self.get_live_gemini_state()
+        self.shared.ws_hub.broadcast("live_gemini", {"camera_id": self.camera_id, **snap})
+        return snap
+
+    def get_live_gemini_state(self) -> dict[str, Any]:
+        quota = self.shared.gemini_verifier.quota_snapshot() if self.shared.gemini_verifier else {
+            "calls_used": 0,
+            "daily_limit": 0,
+            "remaining_calls": 0,
+        }
+        with self._live_gemini_lock:
+            return {
+                **self._live_gemini_state,
+                "persons": list(self._live_gemini_state.get("persons") or []),
+                **quota,
+            }
+
+    def _maybe_trigger_live_gemini(
+        self,
+        frame: np.ndarray,
+        persons: list[Any],
+        weapons: list[Any],
+        raw_weapon_candidates: list[dict[str, Any]],
+    ) -> None:
+        if not self.live_gemini_enabled or self.shared.gemini_verifier is None:
+            return
+        now = time.monotonic()
+        # Sample short in-memory burst (never every frame, max ~3 fps)
+        if now - self._live_gemini_last_sample_ts >= 0.35:
+            self._live_gemini_last_sample_ts = now
+            self._live_gemini_burst.append(frame.copy())
+
+        cur_person_ids = {int(p.track_id) for p in persons}
+        cur_weapon_cnt = len(weapons) + sum(1 for r in raw_weapon_candidates if float(r.get("confidence", 0.0)) >= 0.25)
+
+        new_person = bool(cur_person_ids - self._live_gemini_prev_person_ids)
+        weapon_appeared = cur_weapon_cnt > 0 and cur_weapon_cnt > self._live_gemini_prev_weapon_count
+        interval_due = (bool(cur_person_ids) or cur_weapon_cnt > 0) and (
+            (now - self._live_gemini_last_check_ts) >= self.live_gemini_interval_s
+        )
+
+        self._live_gemini_prev_person_ids = cur_person_ids
+        self._live_gemini_prev_weapon_count = cur_weapon_cnt
+
+        trigger_reason: str | None = None
+        if weapon_appeared:
+            trigger_reason = "possible weapon appeared"
+        elif new_person:
+            trigger_reason = "person appeared"
+        elif interval_due:
+            trigger_reason = "periodic interval"
+
+        if not trigger_reason:
+            return
+
+        with self._live_gemini_lock:
+            if self._live_gemini_inflight:
+                return
+            if (now - self._live_gemini_last_check_ts) < self.live_gemini_cooldown_s:
+                return
+            if len(self._live_gemini_burst) == 0:
+                return
+            self._live_gemini_inflight = True
+            self._live_gemini_last_check_ts = now
+            self._live_gemini_state["status"] = "sending"
+            self._live_gemini_state["display"] = "Sending frames to Gemini"
+            self._live_gemini_state["sending"] = True
+            self._live_gemini_state["trigger_reason"] = trigger_reason
+            burst_frames = list(self._live_gemini_burst)
+
+        # Build local per-person summary for side-by-side comparison
+        weapon_by_track: dict[int, str] = {}
+        for w in weapons:
+            if w.linked_track_id is not None:
+                weapon_by_track[int(w.linked_track_id)] = str(w.class_name)
+        local_persons = [
+            {
+                "track_id": int(p.track_id),
+                "local_weapon": weapon_by_track.get(int(p.track_id), "none"),
+                "activity": str(p.activity or "unknown"),
+            }
+            for p in persons
+        ]
+
+        # Broadcast sending state immediately
+        self.shared.ws_hub.broadcast("live_gemini", {"camera_id": self.camera_id, **self.get_live_gemini_state()})
+
+        def _worker() -> None:
+            try:
+                refs = None
+                mem_fn = getattr(self.shared, "get_trainer_memory_refs", None)
+                if callable(mem_fn):
+                    try:
+                        refs = mem_fn(limit=3)
+                    except Exception:
+                        refs = None
+                res = self.shared.gemini_verifier.check_live_burst(
+                    frames=burst_frames,
+                    local_persons=local_persons,
+                    trigger_reason=trigger_reason,
+                    cooldown_key=f"live_cam:{self.camera_id}",
+                    cooldown_seconds=self.live_gemini_cooldown_s,
+                    reference_examples=refs,
+                )
+                with self._live_gemini_lock:
+                    self._live_gemini_inflight = False
+                    if not self.live_gemini_enabled:
+                        return
+                    if res.get("status") == "cooldown":
+                        self._live_gemini_state["sending"] = False
+                        self._live_gemini_state["status"] = "idle"
+                        self._live_gemini_state["display"] = "Sending frames to Gemini"
+                        self._live_gemini_state["reason"] = res.get("reason", "")
+                    else:
+                        self._live_gemini_state.update({
+                            "status": res.get("status", "unavailable"),
+                            "display": res.get("display", "AI unavailable"),
+                            "sending": False,
+                            "last_checked_at": datetime.now(timezone.utc).isoformat(),
+                            "persons": res.get("persons", []),
+                            "disagreements_count": int(res.get("disagreements_count", 0)),
+                            "summary": res.get("summary", ""),
+                            "reason": res.get("reason", ""),
+                            "frames_sent": int(res.get("frames_sent", 0)),
+                            "latency_ms": res.get("latency_ms"),
+                        })
+                self.shared.ws_hub.broadcast("live_gemini", {"camera_id": self.camera_id, **self.get_live_gemini_state()})
+            except Exception as exc:
+                logger.warning("Live Gemini worker failed for camera %s: %s", self.camera_id, exc)
+                with self._live_gemini_lock:
+                    self._live_gemini_inflight = False
+                    self._live_gemini_state.update({
+                        "status": "unavailable",
+                        "display": "AI unavailable",
+                        "sending": False,
+                        "reason": f"Error: {type(exc).__name__}",
+                    })
+                self.shared.ws_hub.broadcast("live_gemini", {"camera_id": self.camera_id, **self.get_live_gemini_state()})
+
+        threading.Thread(
+            target=_worker,
+            name=f"live-gemini-{self.camera_id}",
+            daemon=True,
+        ).start()
+
     def start(self) -> None:
         self.capture.start()
         self._stop.clear()
@@ -249,6 +450,7 @@ class CameraPipeline:
             ],
             "raw_weapon_candidates": a.raw_weapon_candidates,
             "events": a.events,
+            "live_gemini": self.get_live_gemini_state(),
         }
 
     def render_frame_jpeg(
@@ -377,7 +579,8 @@ class CameraPipeline:
                         fh, fw = frame.shape[:2]
                         crop_img = frame[max(0, y1 - 24):min(fh, y2 + 24), max(0, x1 - 24):min(fw, x2 + 24)]
                         if crop_img.size > 0 and self.shared.gemini_verifier is not None:
-                            ckey = f"cand:{self.camera_id}:{getattr(obj, 'track_id', 'det')}:{wc_name}"
+                            # Stable per-(camera, class) cooldown key so flickering track IDs never spam Gemini
+                            ckey = f"cand:{self.camera_id}:{wc_name}"
                             self.shared.gemini_verifier.verify_weapon_candidate_async(
                                 candidate_key=ckey,
                                 label=f"possible {wc_name} (suspected from cell phone crop)",
@@ -519,6 +722,10 @@ class CameraPipeline:
 
             self.shared.broadcast_detection(serialized)
 
+            # Feature 1: Live Gemini async burst check (never every frame, zero saved live snapshots)
+            if not pkt.is_replay:
+                self._maybe_trigger_live_gemini(frame, persons, weapons, raw_weapon_candidates)
+
             # Persist events/alerts ONLY on fresh frames; NEVER duplicate alerts/evidence on loop/replay
             if all_events and not pkt.is_replay:
                 db = SessionLocal()
@@ -649,6 +856,7 @@ class PipelineManager:
         self.rules = RuleEngine()
         self.evidence = EvidenceManager()
         self.deep_analyzer = DeepVideoAnalyzer(self)
+        self.trainer = ModelTrainerService(self)
         self.gemini_verifier = GeminiVerifier()
         self.alert_manager = AlertManager(
             evidence_manager=self.evidence,
@@ -753,6 +961,12 @@ class PipelineManager:
         for p in list(self.pipelines.values()):
             pts.extend([[x, y] for x, y in list(p.heatmap_points)[-500:]])
         return pts
+
+    def get_trainer_memory_refs(self, query_text: str = "", limit: int = 3) -> list[dict[str, Any]]:
+        try:
+            return self.trainer.get_memory_refs(query_text=query_text, limit=limit)
+        except Exception:
+            return []
 
     def reload_config(self) -> None:
         self.detector.reload_config()

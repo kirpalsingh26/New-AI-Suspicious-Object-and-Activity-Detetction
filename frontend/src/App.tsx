@@ -5,6 +5,7 @@ import {
   BarChart3,
   Camera,
   Cpu,
+  GraduationCap,
   LayoutDashboard,
   LogOut,
   Map,
@@ -32,6 +33,7 @@ import { LiveSurveillancePage } from './pages/LiveSurveillancePage';
 import { LoginPage } from './pages/LoginPage';
 import { MainPage } from './pages/MainPage';
 import { ModelPerformancePage } from './pages/ModelPerformancePage';
+import { ModelTrainerPage } from './pages/ModelTrainerPage';
 import { RestrictedZonesPage } from './pages/RestrictedZonesPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -62,6 +64,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { id: 'analytics', label: 'Analytics', icon: BarChart3 },
       { id: 'models', label: 'Model Performance', icon: Cpu },
+      { id: 'trainer', label: 'Model Trainer', icon: GraduationCap },
     ],
   },
   {
@@ -286,6 +289,7 @@ function DashboardShell({ user, onLogout }: { user: User; onLogout: () => void }
             {tab === 'incidents' && <IncidentsPage user={user} />}
             {tab === 'analytics' && <AnalyticsPage />}
             {tab === 'models' && <ModelPerformancePage />}
+            {tab === 'trainer' && <ModelTrainerPage user={user} />}
             {tab === 'settings' && <SettingsPage user={user} />}
           </ErrorBoundary>
         </main>

@@ -13,6 +13,7 @@ from app.db.database import get_db
 from app.db.models import Alert, AuditLog, Camera, EventRecord, ModelVersion, Sensor, SensorReading, TrackRecord, User
 from app.schemas.common import AuditLogOut, ConfigPatch, ModelStatusOut
 from app.services.audit import log_audit
+from app.services.gemini_gateway import gemini_gateway
 from app.services.pipeline import pipeline_manager
 
 router = APIRouter(prefix="/api", tags=["system"])
@@ -190,6 +191,19 @@ def get_audit_logs(
     db: Session = Depends(get_db),
 ):
     return db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit).all()
+
+
+@router.get("/system/gemini-quota")
+def get_gemini_quota(_: User = Depends(get_current_user)):
+    return gemini_gateway.quota_snapshot()
+
+
+@router.get("/system/gemini-logs")
+def get_gemini_logs(
+    limit: int = Query(default=100, ge=1, le=500),
+    _: User = Depends(require_roles("admin", "operator")),
+):
+    return gemini_gateway.recent_logs(limit=limit)
 
 
 @router.post("/evidence/cleanup")

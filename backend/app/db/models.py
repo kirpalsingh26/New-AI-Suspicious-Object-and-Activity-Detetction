@@ -239,3 +239,130 @@ class AuditLog(Base):
     details_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
+
+
+class GeminiUsage(Base):
+    """Persistent daily Gemini API call counter & backoff state shared across all Gemini features."""
+
+    __tablename__ = "gemini_usage"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    usage_date: Mapped[str] = mapped_column(String(16), unique=True, index=True, nullable=False)
+    call_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    daily_exhausted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    retry_not_before_ts: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class GeminiRequestLog(Base):
+    """Audit log for every Gemini API call attempt (never stores the API key)."""
+
+    __tablename__ = "gemini_request_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    usage_date: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    epoch_s: Mapped[float] = mapped_column(Float, index=True, nullable=False)
+    purpose: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    retry_after_s: Mapped[float | None] = mapped_column(Float, nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
+
+
+class DeepAnalysisCache(Base):
+    """Cached text-only Deep Analysis results keyed by uploaded video SHA-256 (zero saved images)."""
+
+    __tablename__ = "deep_analysis_cache"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    file_sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    job_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    total_frames: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    gemini_status: Mapped[str] = mapped_column(String(128), default="unavailable", nullable=False)
+    gemini_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class TrainerSample(Base):
+    """User-uploaded video or image for Model Trainer review, memory, and dataset building."""
+
+    __tablename__ = "trainer_samples"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    media_type: Mapped[str] = mapped_column(String(16), nullable=False)  # video | image
+    task_type: Mapped[str] = mapped_column(String(16), default="weapon", nullable=False)  # weapon | action | negative
+    primary_label: Mapped[str] = mapped_column(String(64), default="normal", nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    time_ranges_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    duration_s: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    width: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_negative: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="uploaded", nullable=False)
+    # uploaded | suggested | approved
+    created_by: Mapped[str] = mapped_column(String(64), default="admin", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    annotations: Mapped[list["TrainerFrameAnnotation"]] = relationship(
+        back_populates="sample", cascade="all, delete-orphan"
+    )
+
+
+class TrainerFrameAnnotation(Base):
+    """Per-frame boxes & labels. Only approved=True rows are used in Instant Memory or Real Training."""
+
+    __tablename__ = "trainer_frame_annotations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    sample_id: Mapped[int] = mapped_column(ForeignKey("trainer_samples.id", ondelete="CASCADE"), index=True, nullable=False)
+    frame_idx: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    time_s: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    image_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    label: Mapped[str] = mapped_column(String(64), default="normal", nullable=False)
+    is_negative: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    suggested_boxes_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    approved_boxes_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    features_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    gemini_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    suggestion_source: Mapped[str] = mapped_column(String(64), default="local", nullable=False)
+    approval_status: Mapped[str] = mapped_column(String(32), default="pending_review", index=True, nullable=False)
+    # pending_review | approved | rejected
+    approved: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
+    approved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    include_in_memory: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    sample: Mapped["TrainerSample"] = relationship(back_populates="annotations")
+
+
+class TrainerModelVersion(Base):
+    """Versioned trained models with real unseen evaluation metrics, comparison, activation, and rollback."""
+
+    __tablename__ = "trainer_model_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    task_type: Mapped[str] = mapped_column(String(16), index=True, nullable=False)  # weapon | action
+    version_tag: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    file_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    base_model: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    dataset_version: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="trained", nullable=False)
+    # trained | active | archived | failed
+    metrics_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    comparison_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    classes_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    split_summary_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

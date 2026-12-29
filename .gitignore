@@ -19,6 +19,8 @@ data/uploads/*
 !data/uploads/.gitkeep
 data/samples/*
 !data/samples/.gitkeep
+data/trainer/*
+!data/trainer/.gitkeep
 *.db
 *.db-journal
 *.db-shm

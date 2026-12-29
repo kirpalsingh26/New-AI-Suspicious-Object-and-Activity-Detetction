@@ -58,6 +58,8 @@ def upload_video_camera(
     name: str = Query(default="Uploaded Video"),
     zone_group: str = Query(default="default"),
     detector_mode: str = Query(default="cctv", pattern="^(cctv|aerial)$"),
+    auto_deep_analysis: bool = Query(default=True),
+    use_gemini: bool = Query(default=True),
     user: User = Depends(require_roles("admin", "operator")),
     db: Session = Depends(get_db),
 ):
@@ -85,7 +87,18 @@ def upload_video_camera(
     db.commit()
     db.refresh(cam)
     pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri, cam.detector_mode)
-    log_audit(db, "video_uploaded", user=user, resource_type="camera", resource_id=cam.id, details={"filename": file.filename})
+    # Feature 3: Automatically run Deep Analysis after every video upload (with queue & cache reuse)
+    if auto_deep_analysis:
+        use_gem = use_gemini and bool(config_manager.get("models.gemini_verifier.enabled", False))
+        pipeline_manager.deep_analyzer.start(camera_id=cam.id, video_path=str(dest), use_gemini=use_gem)
+    log_audit(
+        db,
+        "video_uploaded",
+        user=user,
+        resource_type="camera",
+        resource_id=cam.id,
+        details={"filename": file.filename, "auto_deep_analysis": auto_deep_analysis},
+    )
     return cam
 
 
@@ -312,6 +325,56 @@ def camera_live_state(camera_id: int, _: User = Depends(get_current_user)):
     return p.latest_analysis or {"camera_id": camera_id, "status": p.capture.status, "tracks": [], "weapons": [], "events": []}
 
 
+class LiveGeminiRequest(BaseModel):
+    enabled: bool
+    interval_s: float | None = Field(default=None, ge=5.0, le=300.0)
+    cooldown_s: float | None = Field(default=None, ge=5.0, le=300.0)
+
+
+@router.get("/{camera_id}/live-gemini")
+def get_live_gemini_state(camera_id: int, _: User = Depends(get_current_user)):
+    p = pipeline_manager.pipelines.get(camera_id)
+    if not p:
+        quota = pipeline_manager.gemini_verifier.quota_snapshot()
+        return {
+            "camera_id": camera_id,
+            "enabled": False,
+            "status": "off",
+            "display": "Camera offline",
+            "sending": False,
+            "persons": [],
+            "disagreements_count": 0,
+            **quota,
+        }
+    return {"camera_id": camera_id, **p.get_live_gemini_state()}
+
+
+@router.post("/{camera_id}/live-gemini")
+def toggle_live_gemini(
+    camera_id: int,
+    payload: LiveGeminiRequest,
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    p = pipeline_manager.pipelines.get(camera_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Camera pipeline not running")
+    state = p.set_live_gemini(
+        enabled=payload.enabled,
+        interval_s=payload.interval_s,
+        cooldown_s=payload.cooldown_s,
+    )
+    log_audit(
+        db,
+        "live_gemini_toggled",
+        user=user,
+        resource_type="camera",
+        resource_id=camera_id,
+        details={"enabled": payload.enabled, "interval_s": state["interval_s"], "cooldown_s": state["cooldown_s"]},
+    )
+    return {"camera_id": camera_id, **state}
+
+
 @router.get("/{camera_id}/timeline")
 def camera_timeline(camera_id: int, _: User = Depends(get_current_user)):
     p = pipeline_manager.pipelines.get(camera_id)
@@ -324,6 +387,7 @@ def camera_timeline(camera_id: int, _: User = Depends(get_current_user)):
 def start_deep_analysis(
     camera_id: int,
     use_gemini: bool = Query(default=True),
+    force: bool = Query(default=False),
     _: User = Depends(require_roles("admin", "operator")),
     db: Session = Depends(get_db),
 ):
@@ -332,15 +396,38 @@ def start_deep_analysis(
         raise HTTPException(status_code=404, detail="Camera not found")
     if cam.source_type != "file":
         raise HTTPException(status_code=400, detail="Deep Analysis is only available for uploaded video files.")
+    if force:
+        return pipeline_manager.deep_analyzer.start(camera_id=cam.id, video_path=cam.source_uri, use_gemini=use_gemini, force=True)
     return pipeline_manager.deep_analyzer.start(camera_id=cam.id, video_path=cam.source_uri, use_gemini=use_gemini)
+
+
+@router.post("/{camera_id}/deep-analysis/cancel")
+def cancel_deep_analysis(
+    camera_id: int,
+    _: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    cam = db.query(Camera).filter(Camera.id == camera_id).first()
+    if not cam:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    return pipeline_manager.deep_analyzer.cancel(camera_id)
 
 
 @router.get("/{camera_id}/deep-analysis")
 def get_deep_analysis(camera_id: int, _: User = Depends(get_current_user)):
     st = pipeline_manager.deep_analyzer.get_state(camera_id)
+    q = pipeline_manager.deep_analyzer.get_queue_status()
     if not st:
-        return {"status": "idle", "camera_id": camera_id, "progress_pct": 0, "final_objects": [], "timeline": []}
-    return st
+        return {
+            "status": "idle",
+            "camera_id": camera_id,
+            "progress_pct": 0,
+            "final_objects": [],
+            "final_persons": [],
+            "timeline": [],
+            "queue_length": q["queue_length"],
+        }
+    return {**st, "queue_length": q["queue_length"]}
 
 
 class PlaybackRequest(BaseModel):

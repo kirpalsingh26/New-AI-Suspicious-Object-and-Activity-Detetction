@@ -48,6 +48,38 @@ interface LiveState {
     model: string;
     object_id: number | null;
   }>;
+  live_gemini?: LiveGeminiState;
+}
+
+interface LiveGeminiPersonRow {
+  holder: string;
+  track_id: number | null;
+  local_weapon: string;
+  local_bucket: string;
+  weapon: 'none' | 'gun' | 'knife' | 'other' | 'uncertain';
+  action: string;
+  reason: string;
+  disagreement: boolean;
+}
+
+interface LiveGeminiState {
+  enabled: boolean;
+  status: 'off' | 'idle' | 'sending' | 'completed' | 'unavailable';
+  display: string;
+  sending?: boolean;
+  trigger_reason?: string | null;
+  last_checked_at?: string | null;
+  persons: LiveGeminiPersonRow[];
+  disagreements_count: number;
+  summary?: string;
+  reason?: string;
+  frames_sent?: number;
+  latency_ms?: number | null;
+  interval_s?: number;
+  cooldown_s?: number;
+  calls_used: number;
+  daily_limit: number;
+  remaining_calls: number;
 }
 
 interface PhotoAnalysisResult {
@@ -358,6 +390,8 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const [analyzingPhoto, setAnalyzingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState('');
   const [photoResult, setPhotoResult] = useState<PhotoAnalysisResult | null>(null);
+  const [liveGeminiBusy, setLiveGeminiBusy] = useState(false);
+  const [liveGeminiErr, setLiveGeminiErr] = useState('');
 
   const [toggles, setToggles] = useState<OverlayToggles>({
     boxes: true,
@@ -530,6 +564,37 @@ export function LiveSurveillancePage({ user }: { user: User }) {
       await loadCameras();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed switching detector mode');
+    }
+  };
+
+  const handleToggleLiveGemini = async (enabled: boolean) => {
+    if (selectedId === null) return;
+    setLiveGeminiBusy(true);
+    setLiveGeminiErr('');
+    try {
+      const next = await apiFetch<LiveGeminiState>(`/api/cameras/${selectedId}/live-gemini`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      });
+      setLiveState((prev) => (prev ? { ...prev, live_gemini: next } : prev));
+    } catch (err) {
+      setLiveGeminiErr(err instanceof Error ? err.message : 'Failed toggling Live Gemini check');
+    } finally {
+      setLiveGeminiBusy(false);
+    }
+  };
+
+  const handleIntervalLiveGemini = async (interval_s: number) => {
+    if (selectedId === null) return;
+    const enabled = Boolean(liveState?.live_gemini?.enabled);
+    try {
+      const next = await apiFetch<LiveGeminiState>(`/api/cameras/${selectedId}/live-gemini`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled, interval_s }),
+      });
+      setLiveState((prev) => (prev ? { ...prev, live_gemini: next } : prev));
+    } catch (err) {
+      setLiveGeminiErr(err instanceof Error ? err.message : 'Failed updating interval');
     }
   };
 
@@ -760,6 +825,119 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                 ))}
               </div>
             </Card>
+
+            {/* Feature 1: Live Gemini Camera Check (OFF by default, zero saved snapshots) */}
+            {selectedCam && (
+              <Card padding="sm" className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Toggle
+                      label="Live Gemini Check"
+                      checked={Boolean(liveState?.live_gemini?.enabled)}
+                      onChange={handleToggleLiveGemini}
+                    />
+                    {liveState?.live_gemini?.enabled && (
+                      <Badge tone={liveState.live_gemini.status === 'unavailable' ? 'critical' : 'high'}>
+                        {liveState.live_gemini.status === 'unavailable'
+                          ? 'AI unavailable'
+                          : liveState.live_gemini.sending
+                          ? 'Sending frames to Gemini…'
+                          : 'Sending frames to Gemini'}
+                      </Badge>
+                    )}
+                    {liveState?.live_gemini && liveState.live_gemini.disagreements_count > 0 && (
+                      <Badge tone="critical">
+                        {liveState.live_gemini.disagreements_count} disagreement(s)
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[12px] text-muted">
+                    {canEdit && (
+                      <label className="inline-flex items-center gap-1.5">
+                        Interval
+                        <select
+                          aria-label="Live Gemini interval"
+                          value={Math.round(liveState?.live_gemini?.interval_s ?? 15)}
+                          onChange={(e) => handleIntervalLiveGemini(Number(e.target.value))}
+                          disabled={liveGeminiBusy}
+                          className="bg-page border border-line rounded-md px-2 py-0.5 text-[12px] text-ink"
+                        >
+                          <option value={10}>10s</option>
+                          <option value={15}>15s</option>
+                          <option value={30}>30s</option>
+                          <option value={60}>60s</option>
+                        </select>
+                      </label>
+                    )}
+                    <span className="font-mono">
+                      Remaining calls: <strong className="text-ink">{liveState?.live_gemini?.remaining_calls ?? '—'}</strong>
+                      /{liveState?.live_gemini?.daily_limit ?? '—'}
+                    </span>
+                    <span className="text-[11.5px]">Cooldown {liveState?.live_gemini?.cooldown_s ?? 12}s · No live snapshots saved</span>
+                  </div>
+                </div>
+
+                {liveGeminiErr && <p className="text-[12.5px] text-critical">{liveGeminiErr}</p>}
+
+                {liveState?.live_gemini?.enabled && liveState.live_gemini.status === 'unavailable' && (
+                  <p className="text-[12.5px] text-critical bg-critical/5 border border-critical/20 rounded-lg px-3 py-2">
+                    AI unavailable — {liveState.live_gemini.reason || 'Gemini check failed'}. Local detection continues uninterrupted.
+                  </p>
+                )}
+
+                {liveState?.live_gemini?.enabled && liveState.live_gemini.persons?.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[12.5px] border-collapse">
+                      <thead>
+                        <tr className="border-b border-line text-left text-muted">
+                          <th className="py-1.5 pr-3 font-medium">Person</th>
+                          <th className="py-1.5 pr-3 font-medium">Local Result</th>
+                          <th className="py-1.5 pr-3 font-medium">Gemini Result</th>
+                          <th className="py-1.5 pr-3 font-medium">Action</th>
+                          <th className="py-1.5 pr-3 font-medium">Reason</th>
+                          <th className="py-1.5 font-medium">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {liveState.live_gemini.persons.map((row, idx) => (
+                          <tr
+                            key={`${row.holder}-${idx}`}
+                            className={`border-b border-line/60 last:border-b-0 ${
+                              row.disagreement ? 'bg-critical/5' : ''
+                            }`}
+                          >
+                            <td className="py-1.5 pr-3 font-medium text-ink">{row.holder}</td>
+                            <td className="py-1.5 pr-3 text-ink">{row.local_weapon}</td>
+                            <td className="py-1.5 pr-3 font-medium text-ink">{row.weapon}</td>
+                            <td className="py-1.5 pr-3 text-muted">{row.action}</td>
+                            <td className="py-1.5 pr-3 text-muted max-w-[320px]">{row.reason}</td>
+                            <td className="py-1.5">
+                              {row.disagreement ? (
+                                <Badge tone="critical">Disagreement</Badge>
+                              ) : (
+                                <Badge tone="low">Agree</Badge>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <div className="text-[11px] text-muted mt-1.5">
+                      Last trigger: {liveState.live_gemini.trigger_reason || '—'} · Frames sent: {liveState.live_gemini.frames_sent ?? 0}
+                      {liveState.live_gemini.latency_ms != null && ` · ${liveState.live_gemini.latency_ms} ms`}
+                    </div>
+                  </div>
+                )}
+
+                {liveState?.live_gemini?.enabled &&
+                  liveState.live_gemini.status !== 'unavailable' &&
+                  (!liveState.live_gemini.persons || liveState.live_gemini.persons.length === 0) && (
+                    <p className="text-[12px] text-muted">
+                      Waiting for a person, possible weapon, or periodic interval to send a short frame burst (never every frame).
+                    </p>
+                  )}
+              </Card>
+            )}
 
             {/* Compact active tracks strip */}
             <Card padding="sm">

@@ -7,12 +7,13 @@ Never hard-codes results for any specific video.
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import math
 import threading
 import time
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,10 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from app.core.config import config_manager, env_settings
+from app.db.database import SessionLocal
+from app.db.models import DeepAnalysisCache
 from app.events.verifier.gemini_verifier import _blur_faces
+from app.services.gemini_gateway import gemini_gateway
 from app.vision.actions.shot_detector import detect_shots
 from app.vision.track.bytetrack_tracker import ByteTrackTracker
 
@@ -178,73 +182,111 @@ def _run_blind_gemini(
     overview: list[dict[str, Any]],
     bursts: list[dict[str, Any]],
     use_gemini: bool,
+    gemini_verifier: Any = None,
+    reference_examples: list[dict[str, Any]] | None = None,
+    job_id: str | None = None,
+    max_requests: int = 2,
 ) -> dict[str, Any]:
     cfg = config_manager.get("models.gemini_verifier", {}) or {}
     model_id = str(cfg.get("model", "gemini-3.8-flash"))
-    timeout_s = int(cfg.get("timeout_seconds", 30))
+    timeout_s = max(45, int(cfg.get("timeout_seconds", 30)))
     blur_before = bool(cfg.get("blur_faces_before_upload", True))
 
     if not use_gemini:
-        return {"status": "skipped", "display": "Gemini review disabled", "model": model_id, "parsed": None}
-
-    api_key = (env_settings.gemini_api_key or "").strip()
-    if not api_key:
-        return {"status": "unavailable", "display": "AI review unavailable (GEMINI_API_KEY missing)", "model": model_id, "parsed": None}
-
-    try:
-        from google import genai
-        from google.genai import types
-
-        prompt = build_blind_gemini_prompt(
-            [o["time_s"] for o in overview],
-            bursts,
-        )
-        contents: list[Any] = [prompt]
-        for o in overview:
-            img = _blur_faces(o["frame"]) if blur_before else o["frame"]
-            jb = _encode_jpeg_bytes(img, max_dim=768, quality=78)
-            if jb:
-                contents.append(f"[Overview t={o['time_s']:.2f}s]")
-                contents.append(types.Part.from_bytes(data=jb, mime_type="image/jpeg"))
-        for b in bursts:
-            contents.append(f"[Key-moment burst: {b['reason']}]")
-            for f in b["frames"]:
-                img = _blur_faces(f["frame"]) if blur_before else f["frame"]
-                jb = _encode_jpeg_bytes(img, max_dim=960, quality=82)
-                if jb:
-                    contents.append(f"[t={f['time_s']:.2f}s]")
-                    contents.append(types.Part.from_bytes(data=jb, mime_type="image/jpeg"))
-
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=max(45000, timeout_s * 1000)))
-        response = client.models.generate_content(
-            model=model_id,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=DeepGeminiReviewSchema,
-                temperature=0.1,
-            ),
-        )
-        parsed = DeepGeminiReviewSchema.model_validate_json(getattr(response, "text", None) or "")
         return {
-            "status": "completed",
-            "display": "completed",
+            "status": "skipped",
+            "display": "Local models only (Gemini turned off)",
+            "local_only": True,
             "model": model_id,
-            "parsed": parsed.model_dump(),
+            "parsed": None,
+            "requests_made": 0,
         }
-    except Exception as exc:
-        msg = str(exc)
-        low = msg.lower()
-        if "429" in msg or "rate" in low or "quota" in low:
-            reason = "Rate limit or quota reached"
-        elif "timeout" in low or "timed out" in low or "deadline" in low:
-            reason = "Request timed out"
-        elif "connection" in low or "network" in low or "dns" in low:
-            reason = "No internet connection"
-        else:
-            reason = f"{type(exc).__name__}"
-        logger.warning("Deep Analysis Gemini review unavailable: %s", reason)
-        return {"status": "unavailable", "display": f"AI review unavailable ({reason})", "model": model_id, "parsed": None}
+
+    # Resolve gateway from passed verifier if present (for isolated unit test mocking), else singleton
+    gw = getattr(gemini_verifier, "gateway", None) if gemini_verifier is not None else None
+    if gw is None:
+        gw = gemini_gateway
+
+    # Support legacy mocked verifier objects exposing only reserve_call()
+    if gemini_verifier is not None and not hasattr(gemini_verifier, "gateway") and hasattr(gemini_verifier, "reserve_call"):
+        allowed, used, limit = gemini_verifier.reserve_call()
+        if not allowed:
+            return {
+                "status": "over_limit",
+                "display": f"Local models only (Gemini daily limit reached: {used}/{limit})",
+                "local_only": True,
+                "model": model_id,
+                "parsed": None,
+                "requests_made": 0,
+            }
+
+    from google.genai import types
+
+    prompt = build_blind_gemini_prompt([o["time_s"] for o in overview], bursts)
+    if reference_examples:
+        ref_lines = ["", "Approved reference examples from Model Trainer memory:"]
+        for ex in reference_examples[:4]:
+            ref_lines.append(f"- Label: {ex.get('label', 'unknown')} | Note: {ex.get('description', '')[:160]}")
+        prompt = prompt + "\n" + "\n".join(ref_lines)
+
+    contents: list[Any] = [prompt]
+    if reference_examples:
+        for ex in reference_examples[:4]:
+            rb = ex.get("image_bytes")
+            if rb:
+                contents.append(f"[Reference example: {ex.get('label', 'unknown')}]")
+                contents.append(types.Part.from_bytes(data=rb, mime_type="image/jpeg"))
+    for o in overview:
+        img = _blur_faces(o["frame"]) if blur_before else o["frame"]
+        jb = _encode_jpeg_bytes(img, max_dim=768, quality=78)
+        if jb:
+            contents.append(f"[Overview t={o['time_s']:.2f}s]")
+            contents.append(types.Part.from_bytes(data=jb, mime_type="image/jpeg"))
+    for b in bursts:
+        contents.append(f"[Key-moment burst: {b['reason']}]")
+        for f in b["frames"]:
+            img = _blur_faces(f["frame"]) if blur_before else f["frame"]
+            jb = _encode_jpeg_bytes(img, max_dim=960, quality=82)
+            if jb:
+                contents.append(f"[t={f['time_s']:.2f}s]")
+                contents.append(types.Part.from_bytes(data=jb, mime_type="image/jpeg"))
+
+    # STRICT CAP: at most 2 HTTP requests per video analysis, INCLUDING retries!
+    req_cap = max(1, min(2, int(max_requests)))
+    gw_res = gw.generate_json(
+        purpose="deep_analysis",
+        contents=contents,
+        response_schema=DeepGeminiReviewSchema,
+        model=model_id,
+        temperature=0.1,
+        timeout_seconds=timeout_s,
+        job_id=job_id,
+        max_requests=req_cap,
+        allow_retry=(req_cap >= 2),
+    )
+    if not gw_res.ok:
+        status_out = "over_limit" if gw_res.status in {"blocked_rpd", "daily_quota_exhausted"} else "unavailable"
+        return {
+            "status": status_out,
+            "display": f"Local models only — {gw_res.reason}",
+            "local_only": True,
+            "model": model_id,
+            "parsed": None,
+            "requests_made": gw_res.attempts_made,
+            "gateway_status": gw_res.status,
+            "retry_after_s": gw_res.retry_after_s,
+        }
+
+    parsed = DeepGeminiReviewSchema.model_validate_json(gw_res.text)
+    return {
+        "status": "completed",
+        "display": "completed",
+        "local_only": False,
+        "model": model_id,
+        "parsed": parsed.model_dump(),
+        "requests_made": gw_res.attempts_made,
+        "total_tokens": gw_res.total_tokens,
+    }
 
 
 def fuse_final_answers(
@@ -398,16 +440,189 @@ def fuse_final_answers(
     return final_objects, timeline
 
 
+def compute_file_sha256(file_path: str | Path) -> str:
+    """Compute SHA-256 hex digest of a video file in chunks."""
+    h = hashlib.sha256()
+    with Path(file_path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def build_final_persons(
+    person_weapon_votes: dict[int, dict[str, dict[str, Any]]],
+    person_frames_seen: dict[int, int],
+    final_objects: list[dict[str, Any]],
+    gemini_result: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Return strictly ONE final label per detected person; 'needs review' whenever unsure."""
+    gem_done = gemini_result.get("status") == "completed"
+    gem_obj = final_objects[0] if final_objects else None
+    results: list[dict[str, Any]] = []
+
+    person_ids = sorted(set(person_frames_seen.keys()) | set(person_weapon_votes.keys()))
+    for pid in person_ids:
+        votes = person_weapon_votes.get(pid) or {}
+        if votes:
+            best_cls, info = max(votes.items(), key=lambda kv: kv[1]["score_sum"])
+            local_label = best_cls
+            local_conf = round(float(info["max_conf"]), 3)
+            hits = int(info["hits"])
+        else:
+            local_label = "none"
+            local_conf = 0.0
+            hits = 0
+
+        lg = _canonical_group(local_label)
+        if gem_obj and (gem_obj.get("holder_id") == pid or len(person_ids) == 1):
+            gem_label = str(gem_obj.get("gemini_label") or "unavailable")
+            gg = _canonical_group(gem_label)
+            if not gem_done:
+                status = "needs review" if lg not in {"none", ""} else "confirmed"
+                final_label = local_label if lg not in {"none", ""} else "none"
+                reason = f"Local only ({gemini_result.get('display', 'Gemini unavailable')})."
+            elif lg == gg and lg not in {"uncertain"}:
+                status = "confirmed"
+                final_label = str(gem_obj.get("final_label") or local_label) if lg != "none" else "none"
+                reason = f"Local and Gemini agree: {final_label}."
+            else:
+                status = "needs review"
+                final_label = str(gem_obj.get("final_label") or "uncertain")
+                reason = f"Disagreement or unsure — Local: '{local_label}' vs Gemini: '{gem_label}'."
+        else:
+            if lg in {"none", ""}:
+                status = "confirmed" if gem_done else "needs review"
+                final_label = "none"
+                reason = (
+                    "No weapon detected locally or flagged for this person."
+                    if gem_done
+                    else f"No local weapon; {gemini_result.get('display', 'Gemini unavailable')}."
+                )
+            else:
+                status = "needs review"
+                final_label = local_label
+                reason = f"Local weapon vote '{local_label}' ({hits} hits, max {local_conf:.0%}); review required."
+
+        results.append({
+            "person_id": pid,
+            "frames_seen": int(person_frames_seen.get(pid, 0)),
+            "final_label": final_label,
+            "confidence": local_conf if final_label == local_label else float((gem_obj or {}).get("confidence", local_conf)),
+            "status": status,
+            "local_label": local_label,
+            "gemini_label": str((gem_obj or {}).get("gemini_label", "unavailable")) if (gem_done and len(person_ids) == 1) else ("unavailable" if not gem_done else "none"),
+            "reason": reason,
+        })
+    return results
+
+
 class DeepVideoAnalyzer:
-    """Manages per-camera asynchronous 4-pass Deep Analysis jobs (in-memory only, zero saved images)."""
+    """Manages queued, cancellable, cached 4-pass Deep Analysis jobs (in-memory thumbnails, zero saved images)."""
 
     def __init__(self, pipeline_manager: Any) -> None:
         self.pm = pipeline_manager
         self._lock = threading.Lock()
         self._jobs: dict[int, dict[str, Any]] = {}
+        self._cancel_events: dict[int, threading.Event] = {}
+        self._queue: deque[tuple[int, str, str, bool, str]] = deque()  # (cam_id, job_id, video_path, use_gemini, sha256)
+        self._active_sha256: dict[str, tuple[int, str]] = {}  # sha256 -> (cam_id, job_id) blocks simultaneous duplicate uploads
+        self._worker_running = False
+
+    def _queue_snapshot_locked(self) -> list[int]:
+        return [item[0] for item in self._queue]
+
+    def _sync_queue_positions_locked(self) -> None:
+        qlen = len(self._queue)
+        for pos, (cid, jid, *_rest) in enumerate(self._queue, start=1):
+            job = self._jobs.get(cid)
+            if job and job.get("job_id") == jid and job.get("status") == "queued":
+                job["queue_position"] = pos
+                job["queue_length"] = qlen
+
+    def get_queue_status(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_queue_positions_locked()
+            items = [
+                {
+                    "camera_id": cid,
+                    "job_id": jid,
+                    "queue_position": pos,
+                    "status": (self._jobs.get(cid) or {}).get("status", "queued"),
+                }
+                for pos, (cid, jid, *_rest) in enumerate(self._queue, start=1)
+            ]
+            running = [
+                {"camera_id": cid, "job_id": j.get("job_id"), "progress_pct": j.get("progress_pct", 0), "stage": j.get("stage", "")}
+                for cid, j in self._jobs.items()
+                if j.get("status") == "running"
+            ]
+            return {"running": running, "queued": items, "queue_length": len(items)}
+
+    def _lookup_cache(self, file_sha256: str) -> dict[str, Any] | None:
+        try:
+            db = SessionLocal()
+            try:
+                row = db.query(DeepAnalysisCache).filter(DeepAnalysisCache.file_sha256 == file_sha256).first()
+                if not row:
+                    return None
+                res = dict(row.result_json or {})
+                res["job_id"] = row.job_id
+                res["total_frames"] = row.total_frames
+                res["gemini_status"] = row.gemini_status
+                res["gemini_summary"] = row.gemini_summary
+                res["cached"] = True
+                res["file_sha256"] = file_sha256
+                res["completed_at"] = row.created_at.isoformat() if row.created_at else None
+                return res
+            finally:
+                db.close()
+        except Exception:
+            return None
+
+    def _save_cache(self, file_sha256: str, job_state: dict[str, Any]) -> None:
+        if not file_sha256:
+            return
+        try:
+            text_timeline = [
+                {k: v for k, v in row.items() if k != "evidence_frames"}
+                for row in (job_state.get("timeline") or [])
+            ]
+            payload = {
+                "final_objects": job_state.get("final_objects") or [],
+                "final_persons": job_state.get("final_persons") or [],
+                "timeline": text_timeline,
+                "shot_candidates": job_state.get("shot_candidates") or [],
+                "local_only": bool(job_state.get("local_only", False)),
+            }
+            db = SessionLocal()
+            try:
+                row = db.query(DeepAnalysisCache).filter(DeepAnalysisCache.file_sha256 == file_sha256).first()
+                if row:
+                    row.job_id = str(job_state.get("job_id") or "")
+                    row.total_frames = int(job_state.get("total_frames") or 0)
+                    row.gemini_status = str(job_state.get("gemini_status") or "unavailable")
+                    row.gemini_summary = job_state.get("gemini_summary")
+                    row.result_json = payload
+                else:
+                    db.add(
+                        DeepAnalysisCache(
+                            file_sha256=file_sha256,
+                            job_id=str(job_state.get("job_id") or ""),
+                            total_frames=int(job_state.get("total_frames") or 0),
+                            gemini_status=str(job_state.get("gemini_status") or "unavailable"),
+                            gemini_summary=job_state.get("gemini_summary"),
+                            result_json=payload,
+                        )
+                    )
+                db.commit()
+            finally:
+                db.close()
+        except Exception:
+            logger.exception("Failed caching Deep Analysis result for sha256=%s", file_sha256)
 
     def get_state(self, camera_id: int) -> dict[str, Any] | None:
         with self._lock:
+            self._sync_queue_positions_locked()
             job = self._jobs.get(camera_id)
             return dict(job) if job else None
 
@@ -422,41 +637,200 @@ class DeepVideoAnalyzer:
                 "completed_at": job["completed_at"],
                 "total_frames": job["total_frames"],
                 "final_objects": job["final_objects"],
+                "final_persons": job.get("final_persons", []),
                 "gemini_status": job["gemini_status"],
+                "cached": bool(job.get("cached", False)),
+                "local_only": bool(job.get("local_only", False)),
                 "timeline": [
                     {k: v for k, v in row.items() if k != "evidence_frames"}
                     for row in job["timeline"]
                 ],
             }
 
-    def start(self, camera_id: int, video_path: str, use_gemini: bool = True) -> dict[str, Any]:
-        job_id = f"DEEP-{uuid.uuid4().hex[:8].upper()}"
-        state: dict[str, Any] = {
-            "job_id": job_id,
-            "camera_id": camera_id,
-            "status": "running",
-            "pass_num": 1,
-            "stage": "Pass 1/4: Opening video…",
-            "progress_pct": 0,
-            "current_frame": 0,
-            "total_frames": 0,
-            "final_objects": [],
-            "timeline": [],
-            "gemini_status": "pending",
-            "error": None,
-            "started_at": datetime.now(timezone.utc).isoformat(),
-            "completed_at": None,
-        }
+    def cancel(self, camera_id: int) -> dict[str, Any]:
         with self._lock:
-            self._jobs[camera_id] = state
+            job = self._jobs.get(camera_id)
+            if not job:
+                return {"status": "idle", "camera_id": camera_id}
+            # Remove from queue if still waiting
+            self._queue = deque([item for item in self._queue if item[0] != camera_id])
+            ev = self._cancel_events.get(camera_id)
+            if ev is not None:
+                ev.set()
+            if job.get("status") in {"queued", "running"}:
+                sha = str(job.get("file_sha256") or "")
+                if sha and self._active_sha256.get(sha) == (camera_id, job.get("job_id")):
+                    self._active_sha256.pop(sha, None)
+                job["status"] = "cancelled"
+                job["stage"] = "Cancelled by user"
+                job["queue_position"] = 0
+                job["completed_at"] = datetime.now(timezone.utc).isoformat()
+            self._sync_queue_positions_locked()
+            return dict(job)
 
-        threading.Thread(
-            target=self._run_job,
-            args=(camera_id, job_id, video_path, use_gemini),
-            name=f"deep-analysis-{camera_id}",
-            daemon=True,
-        ).start()
+    def start(self, camera_id: int, video_path: str, use_gemini: bool = True, force: bool = False) -> dict[str, Any]:
+        vp = Path(video_path)
+        # Validate file BEFORE queueing or making ANY Gemini calls
+        if not vp.exists() or not vp.is_file() or vp.stat().st_size == 0:
+            err_state: dict[str, Any] = {
+                "job_id": f"DEEP-ERR-{uuid.uuid4().hex[:6].upper()}",
+                "camera_id": camera_id,
+                "status": "error",
+                "pass_num": 0,
+                "stage": "Invalid or empty video file",
+                "progress_pct": 0,
+                "current_frame": 0,
+                "total_frames": 0,
+                "final_objects": [],
+                "final_persons": [],
+                "timeline": [],
+                "gemini_status": "skipped (invalid file)",
+                "gemini_requests_made": 0,
+                "local_only": True,
+                "cached": False,
+                "error": "Video file is missing, empty, or invalid.",
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+            }
+            with self._lock:
+                self._jobs[camera_id] = err_state
+            return dict(err_state)
+
+        file_sha = ""
+        try:
+            file_sha = compute_file_sha256(vp)
+        except Exception:
+            file_sha = ""
+
+        # Reuse saved results for the exact same file unless forced
+        if not force and file_sha:
+            cached = self._lookup_cache(file_sha)
+            if cached is not None:
+                state: dict[str, Any] = {
+                    "job_id": cached["job_id"],
+                    "camera_id": camera_id,
+                    "status": "completed",
+                    "pass_num": 4,
+                    "stage": "Reused saved Deep Analysis result for this file",
+                    "progress_pct": 100,
+                    "current_frame": cached["total_frames"],
+                    "total_frames": cached["total_frames"],
+                    "final_objects": cached.get("final_objects") or [],
+                    "final_persons": cached.get("final_persons") or [],
+                    "timeline": cached.get("timeline") or [],
+                    "shot_candidates": cached.get("shot_candidates") or [],
+                    "gemini_status": cached.get("gemini_status") or "unavailable",
+                    "gemini_summary": cached.get("gemini_summary"),
+                    "gemini_requests_made": 0,
+                    "local_only": bool(cached.get("local_only", False)),
+                    "cached": True,
+                    "file_sha256": file_sha,
+                    "queue_position": 0,
+                    "queue_length": 0,
+                    "error": None,
+                    "started_at": cached.get("completed_at"),
+                    "completed_at": cached.get("completed_at"),
+                }
+                with self._lock:
+                    self._jobs[camera_id] = state
+                return dict(state)
+
+        job_id = f"DEEP-{uuid.uuid4().hex[:8].upper()}"
+        cancel_ev = threading.Event()
+        with self._lock:
+            # Block SIMULTANEOUS duplicate jobs for the exact same SHA-256 (even on another camera_id!)
+            if file_sha and file_sha in self._active_sha256:
+                dup_cam_id, dup_job_id = self._active_sha256[file_sha]
+                dup_state = {
+                    "job_id": dup_job_id,
+                    "camera_id": camera_id,
+                    "status": "duplicate_blocked",
+                    "duplicate_of_camera_id": dup_cam_id,
+                    "duplicate_of_job_id": dup_job_id,
+                    "pass_num": 0,
+                    "stage": f"Duplicate job blocked (already queued/running as {dup_job_id})",
+                    "progress_pct": 0,
+                    "current_frame": 0,
+                    "total_frames": 0,
+                    "final_objects": [],
+                    "final_persons": [],
+                    "timeline": [],
+                    "gemini_status": "skipped (duplicate)",
+                    "gemini_requests_made": 0,
+                    "local_only": False,
+                    "cached": False,
+                    "file_sha256": file_sha,
+                    "error": None,
+                }
+                self._jobs[camera_id] = dup_state
+                return dict(dup_state)
+
+            # Avoid duplicate queued/running entry for the same camera
+            self._queue = deque([item for item in self._queue if item[0] != camera_id])
+            prev_ev = self._cancel_events.get(camera_id)
+            if prev_ev is not None:
+                prev_ev.set()
+            self._cancel_events[camera_id] = cancel_ev
+            if file_sha:
+                self._active_sha256[file_sha] = (camera_id, job_id)
+            self._queue.append((camera_id, job_id, video_path, use_gemini, file_sha))
+            pos = len(self._queue)
+            state = {
+                "job_id": job_id,
+                "camera_id": camera_id,
+                "status": "queued",
+                "pass_num": 0,
+                "stage": f"Queued (#{pos} in line)…",
+                "progress_pct": 0,
+                "current_frame": 0,
+                "total_frames": 0,
+                "final_objects": [],
+                "final_persons": [],
+                "timeline": [],
+                "gemini_status": "pending",
+                "local_only": False,
+                "cached": False,
+                "file_sha256": file_sha,
+                "queue_position": pos,
+                "queue_length": pos,
+                "error": None,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "completed_at": None,
+            }
+            self._jobs[camera_id] = state
+            self._sync_queue_positions_locked()
+            should_spawn = not self._worker_running
+            if should_spawn:
+                self._worker_running = True
+
+        if should_spawn:
+            threading.Thread(
+                target=self._drain_queue,
+                name="deep-analysis-queue",
+                daemon=True,
+            ).start()
         return dict(state)
+
+    def _drain_queue(self) -> None:
+        while True:
+            with self._lock:
+                if not self._queue:
+                    self._worker_running = False
+                    return
+                cam_id, job_id, video_path, use_gemini, file_sha = self._queue.popleft()
+                cancel_ev = self._cancel_events.get(cam_id)
+                job = self._jobs.get(cam_id)
+                if not job or job.get("job_id") != job_id or (cancel_ev and cancel_ev.is_set()):
+                    self._sync_queue_positions_locked()
+                    continue
+                job["status"] = "running"
+                job["pass_num"] = 1
+                job["queue_position"] = 0
+                job["stage"] = "Pass 1/4: Opening video…"
+                self._sync_queue_positions_locked()
+            self._run_job(cam_id, job_id, video_path, use_gemini, file_sha, cancel_ev)
+            with self._lock:
+                if file_sha and self._active_sha256.get(file_sha) == (cam_id, job_id):
+                    self._active_sha256.pop(file_sha, None)
 
     def _update(self, camera_id: int, job_id: str, **fields: Any) -> None:
         with self._lock:
@@ -464,8 +838,22 @@ class DeepVideoAnalyzer:
             if job and job["job_id"] == job_id:
                 job.update(fields)
 
-    def _run_job(self, camera_id: int, job_id: str, video_path: str, use_gemini: bool) -> None:
+    def _is_cancelled(self, cancel_ev: threading.Event | None) -> bool:
+        return cancel_ev is not None and cancel_ev.is_set()
+
+    def _run_job(
+        self,
+        camera_id: int,
+        job_id: str,
+        video_path: str,
+        use_gemini: bool,
+        file_sha: str = "",
+        cancel_ev: threading.Event | None = None,
+    ) -> None:
         try:
+            if self._is_cancelled(cancel_ev):
+                self._update(camera_id, job_id, status="cancelled", stage="Cancelled by user", completed_at=datetime.now(timezone.utc).isoformat())
+                return
             vp = Path(video_path)
             if not vp.exists():
                 self._update(camera_id, job_id, status="error", error=f"Video file not found: {vp}")
@@ -484,6 +872,8 @@ class DeepVideoAnalyzer:
             tracker = ByteTrackTracker()
             frame_records: list[dict[str, Any]] = []
             local_weapon_votes: dict[str, dict[str, Any]] = {}
+            person_weapon_votes: dict[int, dict[str, dict[str, Any]]] = defaultdict(dict)
+            person_frames_seen: Counter[int] = Counter()
             local_phone_seen = False
             prev_wrists: dict[tuple[int, str], tuple[float, float]] = {}
             orig_imgsz = self.pm.weapons.imgsz
@@ -493,6 +883,9 @@ class DeepVideoAnalyzer:
             idx = 0
             try:
                 while True:
+                    if self._is_cancelled(cancel_ev):
+                        self._update(camera_id, job_id, status="cancelled", stage="Cancelled by user", completed_at=datetime.now(timezone.utc).isoformat())
+                        return
                     ok, frame = cap.read()
                     if not ok:
                         break
@@ -501,6 +894,10 @@ class DeepVideoAnalyzer:
                     tracks = tracker.update(frame, dets, ts)
                     self.pm.pose.estimate(frame, tracks)
                     self.pm.hands.analyze(frame, tracks, dets)
+
+                    for tr in tracks:
+                        if tr.class_name == "person":
+                            person_frames_seen[int(tr.track_id)] += 1
 
                     raw_ws: list[dict[str, Any]] = []
                     weapon_dets = self.pm.weapons.detect(frame, dets, tracks, camera_id=camera_id + 100000, raw_out=raw_ws)
@@ -533,6 +930,14 @@ class DeepVideoAnalyzer:
                         if conf > entry["max_conf"]:
                             entry["max_conf"] = conf
                             entry["holder_id"] = holder_id
+                        if holder_id is not None:
+                            p_entry = person_weapon_votes[int(holder_id)].setdefault(
+                                cname, {"score_sum": 0.0, "max_conf": 0.0, "hits": 0}
+                            )
+                            p_entry["score_sum"] += conf
+                            p_entry["hits"] += 1
+                            if conf > p_entry["max_conf"]:
+                                p_entry["max_conf"] = conf
 
                     # Compute max wrist speed for Pass 2 key-moment selection
                     max_hspd = 0.0
@@ -569,6 +974,10 @@ class DeepVideoAnalyzer:
                 cap.release()
                 self.pm.weapons.imgsz = orig_imgsz
                 self.pm.weapons.reset_camera(camera_id + 100000)
+
+            if self._is_cancelled(cancel_ev):
+                self._update(camera_id, job_id, status="cancelled", stage="Cancelled by user", completed_at=datetime.now(timezone.utc).isoformat())
+                return
 
             shot_candidates = detect_shots(str(vp))
 
@@ -614,11 +1023,30 @@ class DeepVideoAnalyzer:
                     bursts.append({"reason": m["reason"], "frames": b_frames})
                     burst_thumbs[m["reason"]] = thumbs
 
-            # PASS 3: INDEPENDENT BLIND GEMINI REVIEW
-            self._update(camera_id, job_id, pass_num=3, progress_pct=78, stage="Pass 3/4: Independent Gemini review…")
-            gemini_result = _run_blind_gemini(overview, bursts, use_gemini=use_gemini)
+            if self._is_cancelled(cancel_ev):
+                self._update(camera_id, job_id, status="cancelled", stage="Cancelled by user", completed_at=datetime.now(timezone.utc).isoformat())
+                return
 
-            # PASS 4: ONE FINAL ANSWER ACROSS THE WHOLE VIDEO
+            # PASS 3: INDEPENDENT BLIND GEMINI REVIEW (uses shared quota & optional trainer memory refs)
+            self._update(camera_id, job_id, pass_num=3, progress_pct=78, stage="Pass 3/4: Independent Gemini review…")
+            refs = None
+            mem_fn = getattr(self.pm, "get_trainer_memory_refs", None)
+            if callable(mem_fn):
+                try:
+                    refs = mem_fn(limit=3)
+                except Exception:
+                    refs = None
+            gemini_result = _run_blind_gemini(
+                overview,
+                bursts,
+                use_gemini=use_gemini,
+                gemini_verifier=getattr(self.pm, "gemini_verifier", None),
+                reference_examples=refs,
+                job_id=job_id,
+                max_requests=gemini_gateway.max_requests_per_video(),
+            )
+
+            # PASS 4: ONE FINAL ANSWER PER OBJECT & PER PERSON
             self._update(camera_id, job_id, pass_num=4, progress_pct=94, stage="Pass 4/4: Combining final verdict…")
             final_objects, timeline = fuse_final_answers(
                 local_weapon_votes=local_weapon_votes,
@@ -627,21 +1055,36 @@ class DeepVideoAnalyzer:
                 burst_thumbs=burst_thumbs,
                 local_phone_seen=local_phone_seen,
             )
+            final_persons = build_final_persons(
+                person_weapon_votes=person_weapon_votes,
+                person_frames_seen=dict(person_frames_seen),
+                final_objects=final_objects,
+                gemini_result=gemini_result,
+            )
 
+            completed_at = datetime.now(timezone.utc).isoformat()
+            local_only = bool(gemini_result.get("local_only", False))
             self._update(
                 camera_id,
                 job_id,
                 status="completed",
                 pass_num=4,
                 progress_pct=100,
-                stage="Deep Analysis complete",
+                stage="Deep Analysis complete (local models only)" if local_only else "Deep Analysis complete",
                 gemini_status=gemini_result.get("display", "unavailable"),
                 gemini_summary=(gemini_result.get("parsed") or {}).get("summary"),
+                gemini_requests_made=int(gemini_result.get("requests_made", 0)),
+                local_only=local_only,
+                cached=False,
                 shot_candidates=shot_candidates,
                 final_objects=final_objects,
+                final_persons=final_persons,
                 timeline=timeline,
-                completed_at=datetime.now(timezone.utc).isoformat(),
+                completed_at=completed_at,
             )
+            snap = self.get_state(camera_id)
+            if snap and file_sha:
+                self._save_cache(file_sha, snap)
         except Exception as exc:
             logger.exception("Deep Analysis failed for camera %s", camera_id)
             self._update(camera_id, job_id, status="error", error=str(exc), stage="Deep Analysis failed")
