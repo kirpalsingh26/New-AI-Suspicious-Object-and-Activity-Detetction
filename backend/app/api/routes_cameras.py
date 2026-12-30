@@ -21,6 +21,7 @@ from app.schemas.common import CameraCreate, CameraOut, CameraUpdate
 from app.services.audit import log_audit
 from app.services.pipeline import pipeline_manager, suppress_conflicting_coco_detections
 from app.vision.overlay import render_overlay
+from app.vision.sources.discovery import capture_preview_jpeg, discover_cameras
 from app.vision.track.bytetrack_tracker import ByteTrackTracker
 from app.vision.types import FrameAnalysis
 
@@ -40,6 +41,45 @@ def list_cameras(_: User = Depends(get_current_user), db: Session = Depends(get_
     return cams
 
 
+@router.get("/discover")
+def list_available_webcams(
+    probe: bool = Query(default=True),
+    _: User = Depends(require_roles("admin", "operator")),
+):
+    """Discover local cameras with OS index, real name, stable unique_id, and resolution.
+
+    Never steals an active pipeline's camera handle and saves zero snapshots.
+    """
+    return discover_cameras(
+        probe_resolution=probe,
+        active_info_by_index=pipeline_manager.active_webcam_info(),
+    )
+
+
+@router.get("/discover/{index}/preview")
+def preview_local_webcam(
+    index: int,
+    _: User = Depends(require_roles("admin", "operator")),
+):
+    """Return one in-memory JPEG preview frame for the chosen webcam index and immediately release it."""
+    if index < 0 or index > 32:
+        raise HTTPException(status_code=400, detail="Invalid camera index")
+    # If this physical index is already open in a running pipeline, serve its latest frame instead of stealing it
+    active_info = pipeline_manager.active_webcam_info()
+    if index in active_info:
+        cam_id = int(active_info[index]["camera_id"])
+        p = pipeline_manager.pipelines.get(cam_id)
+        if p:
+            jpg = p.render_frame_jpeg(show_boxes=False, show_ids=False, show_skeleton=False, show_hands=False, show_zones=False, show_trails=False)
+            if jpg:
+                return Response(content=jpg, media_type="image/jpeg")
+
+    jpg, err, code = capture_preview_jpeg(index=index)
+    if not jpg:
+        raise HTTPException(status_code=code, detail=err)
+    return Response(content=jpg, media_type="image/jpeg")
+
+
 @router.post("", response_model=CameraOut, status_code=status.HTTP_201_CREATED)
 def create_camera(payload: CameraCreate, user: User = Depends(require_roles("admin", "operator")), db: Session = Depends(get_db)):
     cam = Camera(**payload.model_dump())
@@ -47,7 +87,16 @@ def create_camera(payload: CameraCreate, user: User = Depends(require_roles("adm
     db.commit()
     db.refresh(cam)
     if cam.enabled:
-        pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri, cam.detector_mode)
+        ident = (cam.calibration_json or {}).get("webcam_identity") or {}
+        pipeline_manager.start_camera(
+            cam.id,
+            cam.name,
+            cam.source_type,
+            cam.source_uri,
+            cam.detector_mode,
+            webcam_name=str(ident.get("name") or ""),
+            webcam_unique_id=str(ident.get("unique_id") or ""),
+        )
     log_audit(db, "camera_created", user=user, resource_type="camera", resource_id=cam.id, details={"name": cam.name, "source_type": cam.source_type, "detector_mode": cam.detector_mode})
     return cam
 
@@ -298,11 +347,62 @@ def update_camera(
     db.commit()
     db.refresh(cam)
     if cam.enabled:
-        pipeline_manager.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri, cam.detector_mode)
+        ident = (cam.calibration_json or {}).get("webcam_identity") or {}
+        pipeline_manager.start_camera(
+            cam.id,
+            cam.name,
+            cam.source_type,
+            cam.source_uri,
+            cam.detector_mode,
+            webcam_name=str(ident.get("name") or ""),
+            webcam_unique_id=str(ident.get("unique_id") or ""),
+        )
     else:
         pipeline_manager.stop_camera(cam.id)
     log_audit(db, "camera_updated", user=user, resource_type="camera", resource_id=cam.id, details={"detector_mode": cam.detector_mode})
     return cam
+
+
+@router.post("/{camera_id}/stop")
+def stop_camera_endpoint(
+    camera_id: int,
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    cam = db.query(Camera).filter(Camera.id == camera_id).first()
+    if not cam:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    pipeline_manager.stop_camera(camera_id)
+    cam.status = "offline"
+    cam.enabled = False
+    db.commit()
+    log_audit(db, "camera_stopped", user=user, resource_type="camera", resource_id=camera_id)
+    return {"camera_id": camera_id, "status": "offline", "enabled": False}
+
+
+@router.post("/{camera_id}/start")
+def start_camera_endpoint(
+    camera_id: int,
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    cam = db.query(Camera).filter(Camera.id == camera_id).first()
+    if not cam:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    cam.enabled = True
+    db.commit()
+    ident = (cam.calibration_json or {}).get("webcam_identity") or {}
+    pipeline_manager.start_camera(
+        cam.id,
+        cam.name,
+        cam.source_type,
+        cam.source_uri,
+        cam.detector_mode,
+        webcam_name=str(ident.get("name") or ""),
+        webcam_unique_id=str(ident.get("unique_id") or ""),
+    )
+    log_audit(db, "camera_started", user=user, resource_type="camera", resource_id=camera_id)
+    return {"camera_id": camera_id, "status": "starting", "enabled": True}
 
 
 @router.delete("/{camera_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -522,10 +622,26 @@ def camera_mjpeg_stream(
         raise HTTPException(status_code=404, detail="Camera pipeline not running")
 
     def gen():
+        last_seq = -1
+        is_live = p.source_type != "file"
         while not p._stop.is_set() and pipeline_manager.pipelines.get(camera_id) is p:
+            if is_live:
+                cur_seq = p.capture.latest_live_seq
+                if cur_seq == last_seq:
+                    time.sleep(0.012)
+                    continue
+                last_seq = cur_seq
             jpg = p.render_frame_jpeg(boxes, ids, skeleton, hands, zones, trails, blur_faces)
             if jpg:
                 yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
-            time.sleep(0.1)
+            time.sleep(0.02 if is_live else 0.06)
 
-    return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+    return StreamingResponse(
+        gen(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

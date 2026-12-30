@@ -1,6 +1,6 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { MouseEvent as ReactMouseEvent, useRef, WheelEvent } from 'react';
-import { Image as ImageIcon, Plus, RotateCcw, Trash2, Upload, Video, VideoOff, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Eye, Image as ImageIcon, Play, Plus, RefreshCw, RotateCcw, Square, Trash2, Upload, Video, VideoOff, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { apiFetch, authMediaUrl, Camera, User } from '../api/client';
 import { ABLoopTimeline, PlaybackState } from '../components/ABLoopTimeline';
 import { DeepAnalysisPanel } from '../components/DeepAnalysisPanel';
@@ -363,6 +363,25 @@ const TOGGLE_LABELS: Array<{ key: keyof OverlayToggles; label: string }> = [
   { key: 'blur_faces', label: 'Blur faces' },
 ];
 
+interface DiscoveredWebcam {
+  index: number;
+  name: string;
+  unique_id: string;
+  width: number;
+  height: number;
+  resolution: string;
+  available: boolean;
+  in_use: boolean;
+  error: string;
+}
+
+interface DiscoverResponse {
+  cameras: DiscoveredWebcam[];
+  permission_denied: boolean;
+  permission_message: string;
+  platform: string;
+}
+
 interface OverlayToggles {
   boxes: boolean;
   ids: boolean;
@@ -386,6 +405,14 @@ export function LiveSurveillancePage({ user }: { user: User }) {
   const [newUri, setNewUri] = useState('0');
   const [newZoneGroup, setNewZoneGroup] = useState('default');
   const [newDetectorMode, setNewDetectorMode] = useState<'cctv' | 'aerial'>('cctv');
+  const [discoveredCams, setDiscoveredCams] = useState<DiscoveredWebcam[]>([]);
+  const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverPermDenied, setDiscoverPermDenied] = useState(false);
+  const [discoverPermMsg, setDiscoverPermMsg] = useState('');
+  const [selectedWebcamIdx, setSelectedWebcamIdx] = useState<number | null>(null);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [analyzingPhoto, setAnalyzingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState('');
@@ -468,19 +495,112 @@ export function LiveSurveillancePage({ user }: { user: User }) {
     return () => window.clearInterval(id);
   }, [selectedId, photoResult]);
 
+  const discoverWebcams = async () => {
+    setDiscoverLoading(true);
+    setPreviewUrl('');
+    setPreviewError('');
+    try {
+      const res = await apiFetch<DiscoverResponse>('/api/cameras/discover?probe=true');
+      setDiscoveredCams(res.cameras || []);
+      setDiscoverPermDenied(Boolean(res.permission_denied));
+      setDiscoverPermMsg(res.permission_message || '');
+      if (res.cameras?.length > 0) {
+        const firstAvailable = res.cameras.find((c) => c.available) || res.cameras[0];
+        setSelectedWebcamIdx((prev) => {
+          if (prev !== null && res.cameras.some((c) => c.index === prev)) return prev;
+          return firstAvailable.index;
+        });
+        setNewUri(String(firstAvailable.index));
+      } else {
+        setSelectedWebcamIdx(null);
+      }
+    } catch (err) {
+      setDiscoverPermMsg(err instanceof Error ? err.message : 'Failed discovering local cameras');
+    } finally {
+      setDiscoverLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showAdd && newType === 'webcam') {
+      discoverWebcams();
+    } else if (!showAdd) {
+      setPreviewUrl('');
+      setPreviewError('');
+    }
+  }, [showAdd, newType]);
+
+  const handlePreviewWebcam = async () => {
+    if (selectedWebcamIdx === null) return;
+    setPreviewLoading(true);
+    setPreviewError('');
+    setPreviewUrl('');
+    try {
+      const url = authMediaUrl(`/api/cameras/discover/${selectedWebcamIdx}/preview?t=${Date.now()}`);
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        let detail = `Preview failed (${resp.status})`;
+        try {
+          const data = await resp.json();
+          if (data?.detail) detail = String(data.detail);
+        } catch {
+          // ignore non-json error body
+        }
+        setPreviewError(detail);
+        return;
+      }
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      setPreviewUrl((prev) => {
+        if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+        return objUrl;
+      });
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'Preview failed');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
   const handleAddCamera = async (e: FormEvent) => {
     e.preventDefault();
     try {
+      let sourceUri = newUri;
+      let camName = newName.trim();
+      let calibrationJson: Record<string, unknown> | undefined = undefined;
+
+      if (newType === 'webcam') {
+        const chosen = discoveredCams.find((c) => c.index === selectedWebcamIdx);
+        if (!chosen) {
+          setError('Please select a camera from the dropdown (or click Refresh).');
+          return;
+        }
+        sourceUri = String(chosen.index);
+        if (!camName) camName = chosen.name;
+        calibrationJson = {
+          webcam_identity: {
+            index: chosen.index,
+            name: chosen.name,
+            unique_id: chosen.unique_id || '',
+          },
+        };
+      }
+
       const cam = await apiFetch<Camera>('/api/cameras', {
         method: 'POST',
         body: JSON.stringify({
-          name: newName,
+          name: camName || 'Camera',
           source_type: newType,
-          source_uri: newUri,
+          source_uri: sourceUri,
           zone_group: newZoneGroup,
           detector_mode: newDetectorMode,
           enabled: true,
+          calibration_json: calibrationJson,
         }),
+      });
+      setPreviewUrl((prev) => {
+        if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+        return '';
       });
       setShowAdd(false);
       setNewName('');
@@ -488,6 +608,24 @@ export function LiveSurveillancePage({ user }: { user: User }) {
       setSelectedId(cam.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed adding camera');
+    }
+  };
+
+  const handleStopCamera = async (id: number) => {
+    try {
+      await apiFetch(`/api/cameras/${id}/stop`, { method: 'POST' });
+      await loadCameras();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed stopping camera');
+    }
+  };
+
+  const handleStartCamera = async (id: number) => {
+    try {
+      await apiFetch(`/api/cameras/${id}/start`, { method: 'POST' });
+      await loadCameras();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed starting camera');
     }
   };
 
@@ -757,15 +895,38 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                     )}
                   </div>
                   {selectedCam && canEdit && (
-                    <select
-                      aria-label="Detector mode"
-                      value={selectedCam.detector_mode}
-                      onChange={(e) => handleSwitchMode(selectedCam, e.target.value as 'cctv' | 'aerial')}
-                      className="bg-page border border-line rounded-lg px-2.5 py-1 text-[13px] text-ink focus:outline-none focus:border-accent"
-                    >
-                      <option value="cctv">Standard (CCTV)</option>
-                      <option value="aerial">Aerial</option>
-                    </select>
+                    <>
+                      {selectedCam.enabled ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => handleStopCamera(selectedCam.id)}
+                          title="Stop and release camera"
+                        >
+                          <Square className="w-3.5 h-3.5" />
+                          Stop
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => handleStartCamera(selectedCam.id)}
+                          title="Start camera"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          Start
+                        </Button>
+                      )}
+                      <select
+                        aria-label="Detector mode"
+                        value={selectedCam.detector_mode}
+                        onChange={(e) => handleSwitchMode(selectedCam, e.target.value as 'cctv' | 'aerial')}
+                        className="bg-page border border-line rounded-lg px-2.5 py-1 text-[13px] text-ink focus:outline-none focus:border-accent"
+                      >
+                        <option value="cctv">Standard (CCTV)</option>
+                        <option value="aerial">Aerial</option>
+                      </select>
+                    </>
                   )}
                 </div>
               </div>
@@ -792,11 +953,17 @@ export function LiveSurveillancePage({ user }: { user: User }) {
                     className="w-full h-full object-contain"
                   />
                 ) : (
-                  <div className="text-center px-6 py-10">
+                  <div className="text-center px-6 py-10 max-w-md">
                     <VideoOff className="w-9 h-9 text-[#A7A299] mx-auto mb-2" />
-                    <p className="text-[14px] text-[#FAF9F5] font-medium">Camera offline or waiting for frames</p>
+                    <p className="text-[15px] text-[#FAF9F5] font-medium">
+                      {liveState?.status === 'disconnected' || liveState?.last_error === 'Camera disconnected'
+                        ? 'Camera disconnected'
+                        : 'Camera offline or waiting for frames'}
+                    </p>
                     <p className="text-[13px] text-[#A7A299] mt-1">
-                      {liveState?.last_error || 'Automatic reconnect is active.'}
+                      {liveState?.status === 'disconnected' || liveState?.last_error === 'Camera disconnected'
+                        ? 'Your chosen webcam is unplugged. Waiting to reconnect automatically — built-in camera will NOT be used.'
+                        : liveState?.last_error || 'Automatic reconnect is active.'}
                     </p>
                   </div>
                 )}
@@ -1051,8 +1218,8 @@ export function LiveSurveillancePage({ user }: { user: User }) {
             <input
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              required
-              placeholder="e.g. Front entrance"
+              required={newType !== 'webcam'}
+              placeholder={newType === 'webcam' ? 'Optional (auto-filled from camera)' : 'e.g. Front entrance'}
               className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
             />
           </div>
@@ -1081,27 +1248,124 @@ export function LiveSurveillancePage({ user }: { user: User }) {
               </select>
             </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[13px] font-medium text-ink mb-1">URI or index</label>
-              <input
-                value={newUri}
-                onChange={(e) => setNewUri(e.target.value)}
-                required
-                placeholder="0 or rtsp://…"
-                className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
-              />
+
+          {newType === 'webcam' ? (
+            <div className="space-y-3">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[13px] font-medium text-ink">Camera</label>
+                  <div className="flex items-center gap-1.5">
+                    <Button type="button" size="sm" variant="secondary" onClick={discoverWebcams} disabled={discoverLoading}>
+                      <RefreshCw className={`w-3.5 h-3.5 ${discoverLoading ? 'animate-spin' : ''}`} />
+                      {discoverLoading ? 'Scanning…' : 'Refresh'}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={handlePreviewWebcam}
+                      disabled={previewLoading || selectedWebcamIdx === null}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      {previewLoading ? 'Loading…' : 'Preview'}
+                    </Button>
+                  </div>
+                </div>
+                <select
+                  aria-label="Camera"
+                  value={selectedWebcamIdx ?? ''}
+                  onChange={(e) => {
+                    const idx = Number(e.target.value);
+                    setSelectedWebcamIdx(Number.isFinite(idx) ? idx : null);
+                    setNewUri(String(idx));
+                    setPreviewUrl((prev) => {
+                      if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+                      return '';
+                    });
+                    setPreviewError('');
+                  }}
+                  className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
+                >
+                  {discoveredCams.length === 0 ? (
+                    <option value="">
+                      {discoverLoading ? 'Scanning attached cameras…' : 'No cameras found'}
+                    </option>
+                  ) : (
+                    discoveredCams.map((cam) => (
+                      <option key={`${cam.index}-${cam.unique_id || cam.name}`} value={cam.index}>
+                        {cam.name} · {cam.resolution} (index {cam.index}){cam.in_use ? ' [in use]' : !cam.available ? ' [unavailable]' : ''}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              {discoverPermDenied && (
+                <div className="text-[12.5px] text-critical bg-critical-soft border border-critical/30 rounded-lg px-3 py-2">
+                  {discoverPermMsg || 'macOS camera permission is missing. Allow Camera access in System Settings → Privacy & Security → Camera.'}
+                </div>
+              )}
+
+              {previewError && (
+                <div className="text-[12.5px] text-critical bg-critical-soft border border-critical/30 rounded-lg px-3 py-2">
+                  {previewError}
+                </div>
+              )}
+
+              {previewUrl && (
+                <div className="rounded-xl overflow-hidden border border-line bg-[#1A1917]">
+                  <img src={previewUrl} alt="Webcam preview" className="w-full max-h-[220px] object-contain mx-auto block" />
+                  <div className="px-3 py-1.5 text-[11.5px] text-[#A7A299] flex items-center justify-between bg-black/50">
+                    <span>Preview only — camera released automatically &amp; no snapshot saved</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewUrl((prev) => {
+                          if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+                          return '';
+                        })
+                      }
+                      className="text-white hover:underline cursor-pointer"
+                    >
+                      Hide
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[13px] font-medium text-ink mb-1">Zone group</label>
+                <input
+                  value={newZoneGroup}
+                  onChange={(e) => setNewZoneGroup(e.target.value)}
+                  placeholder="lobby"
+                  className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-[13px] font-medium text-ink mb-1">Zone group</label>
-              <input
-                value={newZoneGroup}
-                onChange={(e) => setNewZoneGroup(e.target.value)}
-                placeholder="lobby"
-                className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
-              />
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[13px] font-medium text-ink mb-1">URI or path</label>
+                <input
+                  value={newUri}
+                  onChange={(e) => setNewUri(e.target.value)}
+                  required
+                  placeholder={newType === 'rtsp' ? 'rtsp://…' : '/path/to/video.mp4'}
+                  className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
+                />
+              </div>
+              <div>
+                <label className="block text-[13px] font-medium text-ink mb-1">Zone group</label>
+                <input
+                  value={newZoneGroup}
+                  onChange={(e) => setNewZoneGroup(e.target.value)}
+                  placeholder="lobby"
+                  className="w-full bg-page border border-line rounded-lg px-3 py-2 text-[14px] text-ink focus:outline-none focus:border-accent"
+                />
+              </div>
             </div>
-          </div>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={() => setShowAdd(false)}>Cancel</Button>
             <Button type="submit" variant="primary">Save & start camera</Button>

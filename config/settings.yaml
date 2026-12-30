@@ -1,7 +1,7 @@
 system:
   app_name: SentinelAI Smart Surveillance
   device: auto
-  target_fps: 15
+  target_fps: 25
   frame_skip: 1
   jpeg_quality: 75
   queue_size: 4

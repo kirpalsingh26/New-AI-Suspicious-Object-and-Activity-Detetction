@@ -95,12 +95,16 @@ class CameraPipeline:
         source_uri: str,
         shared: "PipelineManager",
         detector_mode: str = "cctv",
+        webcam_name: str = "",
+        webcam_unique_id: str = "",
     ) -> None:
         self.camera_id = camera_id
         self.camera_name = camera_name
         self.source_type = source_type
         self.source_uri = source_uri
         self.detector_mode = detector_mode if detector_mode in {"cctv", "aerial"} else "cctv"
+        self.webcam_name = (webcam_name or "").strip()
+        self.webcam_unique_id = (webcam_unique_id or "").strip()
         self.shared = shared
 
         queue_size = int(config_manager.get("system.queue_size", 4))
@@ -114,6 +118,8 @@ class CameraPipeline:
             queue_size=queue_size,
             target_fps=target_fps,
             pre_buffer_seconds=pre_s + 12.0,
+            webcam_name=self.webcam_name,
+            webcam_unique_id=self.webcam_unique_id,
         )
         self.tracker = ByteTrackTracker()
         self._stop = threading.Event()
@@ -466,21 +472,28 @@ class CameraPipeline:
         with self._lock:
             raw = self.latest_raw_frame
             analysis_obj = getattr(self, "_latest_analysis_obj", None)
-        if raw is None or analysis_obj is None:
+        # For live webcams/RTSP, draw the latest detections onto the NEWEST real-time camera
+        # frame (decoupled from slow inference) so video plays with near-zero delay!
+        if self.source_type != "file" and self.capture.latest_live_frame is not None:
+            raw = self.capture.latest_live_frame
+        if raw is None:
             return None
         use_blur = bool(config_manager.get("system.privacy_blur_faces", False)) if blur_faces is None else blur_faces
-        overlay_img = render_overlay(
-            raw,
-            analysis_obj,
-            zones=self._get_zones(),
-            show_boxes=show_boxes,
-            show_ids=show_ids,
-            show_skeleton=show_skeleton,
-            show_hands=show_hands,
-            show_zones=show_zones,
-            show_trails=show_trails,
-            blur_faces=use_blur,
-        )
+        if analysis_obj is None:
+            overlay_img = raw
+        else:
+            overlay_img = render_overlay(
+                raw,
+                analysis_obj,
+                zones=self._get_zones(),
+                show_boxes=show_boxes,
+                show_ids=show_ids,
+                show_skeleton=show_skeleton,
+                show_hands=show_hands,
+                show_zones=show_zones,
+                show_trails=show_trails,
+                blur_faces=use_blur,
+            )
         quality = int(config_manager.get("system.jpeg_quality", 75))
         ok, buf = cv2.imencode(".jpg", overlay_img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
         return buf.tobytes() if ok else None
@@ -883,19 +896,60 @@ class PipelineManager:
             self.sync_model_statuses(db)
             cams = db.query(Camera).filter(Camera.enabled.is_(True)).all()
             for cam in cams:
-                self.start_camera(cam.id, cam.name, cam.source_type, cam.source_uri, getattr(cam, "detector_mode", "cctv"))
+                ident = (cam.calibration_json or {}).get("webcam_identity") or {}
+                self.start_camera(
+                    cam.id,
+                    cam.name,
+                    cam.source_type,
+                    cam.source_uri,
+                    getattr(cam, "detector_mode", "cctv"),
+                    webcam_name=str(ident.get("name") or ""),
+                    webcam_unique_id=str(ident.get("unique_id") or ""),
+                )
         finally:
             db.close()
 
-    def start_camera(self, camera_id: int, name: str, source_type: str, source_uri: str, detector_mode: str = "cctv") -> None:
+    def start_camera(
+        self,
+        camera_id: int,
+        name: str,
+        source_type: str,
+        source_uri: str,
+        detector_mode: str = "cctv",
+        webcam_name: str = "",
+        webcam_unique_id: str = "",
+    ) -> None:
         with self._lock:
             existing = self.pipelines.get(camera_id)
             if existing:
                 existing.stop()
                 self.weapons.reset_camera(camera_id)
-            p = CameraPipeline(camera_id, name, source_type, source_uri, self, detector_mode=detector_mode)
+            p = CameraPipeline(
+                camera_id,
+                name,
+                source_type,
+                source_uri,
+                self,
+                detector_mode=detector_mode,
+                webcam_name=webcam_name,
+                webcam_unique_id=webcam_unique_id,
+            )
             self.pipelines[camera_id] = p
             p.start()
+
+    def active_webcam_info(self) -> dict[int, dict[str, Any]]:
+        out: dict[int, dict[str, Any]] = {}
+        with self._lock:
+            for p in self.pipelines.values():
+                if p.source_type == "webcam" and p.capture.active_device_index is not None:
+                    out[int(p.capture.active_device_index)] = {
+                        "camera_id": p.camera_id,
+                        "name": p.webcam_name or p.camera_name,
+                        "unique_id": p.webcam_unique_id,
+                        "width": p.capture.width,
+                        "height": p.capture.height,
+                    }
+        return out
 
     def stop_camera(self, camera_id: int) -> None:
         with self._lock:

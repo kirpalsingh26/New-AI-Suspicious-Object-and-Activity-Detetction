@@ -12,6 +12,13 @@ import cv2
 import numpy as np
 
 from app.core.config import PROJECT_ROOT, config_manager
+from app.vision.sources.discovery import (
+    MACOS_PERMISSION_MESSAGE,
+    is_macos,
+    list_avfoundation_video_devices,
+    open_webcam_capture,
+    resolve_webcam_index,
+)
 from app.vision.types import FramePacket
 
 logger = logging.getLogger(__name__)
@@ -35,10 +42,15 @@ class VideoSourceWorker:
         target_fps: float = 15.0,
         pre_buffer_seconds: float = 6.0,
         loop_file: bool = True,
+        webcam_name: str = "",
+        webcam_unique_id: str = "",
     ) -> None:
         self.camera_id = camera_id
         self.source_type = source_type
         self.source_uri = source_uri
+        self.webcam_name = (webcam_name or "").strip()
+        self.webcam_unique_id = (webcam_unique_id or "").strip()
+        self.active_device_index: int | None = None
         self.target_fps = max(1.0, float(target_fps))
         self.loop_file = loop_file
 
@@ -78,6 +90,9 @@ class VideoSourceWorker:
         self._ring_lock = threading.Lock()
         self._ring_max_seconds = max(6.0, pre_buffer_seconds)
         self._ring_buffer: deque[tuple[float, np.ndarray]] = deque()
+        # Latest live frame updated IMMEDIATELY on capture (decoupled from slow AI inference!)
+        self.latest_live_frame: np.ndarray | None = None
+        self.latest_live_seq: int = 0
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -90,6 +105,7 @@ class VideoSourceWorker:
         self._stop_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
+        self.active_device_index = None
         self.status = "offline"
 
     def get_latest(self, timeout: float = 0.1) -> FramePacket | None:
@@ -242,11 +258,35 @@ class VideoSourceWorker:
     def _open_capture(self) -> cv2.VideoCapture | None:
         uri: int | str = self.source_uri
         if self.source_type == "webcam":
+            preferred_idx: int | None = None
             try:
-                uri = int(self.source_uri)
-            except ValueError:
-                uri = 0
-            cap = cv2.VideoCapture(uri)
+                preferred_idx = int(self.source_uri)
+            except (TypeError, ValueError):
+                preferred_idx = None
+
+            resolved_idx, res_err, perm_denied = resolve_webcam_index(
+                preferred_index=preferred_idx,
+                expected_name=self.webcam_name,
+                expected_unique_id=self.webcam_unique_id,
+            )
+            if resolved_idx is None:
+                self.active_device_index = None
+                self.status = "disconnected" if not perm_denied else "offline"
+                self.last_error = res_err or "Camera disconnected"
+                return None
+
+            uri = int(resolved_idx)
+            self.active_device_index = uri
+            target_name = self.webcam_name
+            if is_macos() and not target_name:
+                devs, _denied = list_avfoundation_video_devices()
+                match = next((d for d in devs if int(d["index"]) == uri), None)
+                if match:
+                    target_name = str(match["name"])
+            if is_macos() and target_name:
+                cap = open_webcam_capture(uri, device_name=target_name)
+            else:
+                cap = cv2.VideoCapture(uri)
         elif self.source_type == "file":
             p = Path(self.source_uri)
             if not p.is_absolute():
@@ -264,11 +304,14 @@ class VideoSourceWorker:
 
         if not cap.isOpened():
             cap.release()
+            self.active_device_index = None
             if self.source_type == "webcam":
-                self.last_error = (
-                    f"Webcam index {self.source_uri} could not be opened. "
-                    "Check camera connection and macOS Camera permission."
-                )
+                if self.webcam_name or self.webcam_unique_id:
+                    self.status = "disconnected"
+                    self.last_error = "Camera disconnected"
+                else:
+                    self.status = "offline"
+                    self.last_error = f"Webcam index {self.source_uri} could not be opened. {MACOS_PERMISSION_MESSAGE}"
             elif self.source_type == "rtsp":
                 self.last_error = f"RTSP stream could not be opened: {self.source_uri}"
             else:
@@ -282,10 +325,13 @@ class VideoSourceWorker:
         while not self._stop_event.is_set():
             cap = self._open_capture()
             if cap is None:
-                self.status = "offline"
+                if self.source_type == "webcam" and self.last_error == "Camera disconnected":
+                    self.status = "disconnected"
+                else:
+                    self.status = "offline"
                 self.reconnect_attempts += 1
-                self._stop_event.wait(min(backoff, 10.0))
-                backoff = min(backoff * 1.5, 10.0)
+                self._stop_event.wait(min(backoff, 5.0) if self.source_type == "webcam" else min(backoff, 10.0))
+                backoff = min(backoff * 1.5, 5.0 if self.source_type == "webcam" else 10.0)
                 continue
 
             backoff = 1.0
@@ -403,8 +449,13 @@ class VideoSourceWorker:
                         else:
                             consecutive_failures += 1
                         if consecutive_failures >= 5:
-                            self.status = "offline"
-                            self.last_error = "Stream read failed; reconnecting"
+                            if self.source_type == "webcam":
+                                self.status = "disconnected"
+                                self.last_error = "Camera disconnected"
+                                self.active_device_index = None
+                            else:
+                                self.status = "offline"
+                                self.last_error = "Stream read failed; reconnecting"
                             break
                         self._stop_event.wait(0.05)
                         continue
@@ -434,6 +485,9 @@ class VideoSourceWorker:
                     self._frame_index += 1
                     self.height, self.width = frame.shape[:2]
                     self.last_frame_time = now
+                    if self.source_type != "file":
+                        self.latest_live_frame = frame
+                        self.latest_live_seq += 1
                     fps_frames += 1
 
                     elapsed_fps = time.monotonic() - fps_counter_t0
@@ -488,10 +542,17 @@ class VideoSourceWorker:
                             self._stop_event.wait(remain)
             finally:
                 cap.release()
+                self.active_device_index = None
 
             if not self._stop_event.is_set():
-                self.status = "offline"
+                if self.source_type == "webcam":
+                    self.status = "disconnected"
+                    if not self.last_error:
+                        self.last_error = "Camera disconnected"
+                else:
+                    self.status = "offline"
                 self.reconnect_attempts += 1
                 self._stop_event.wait(2.0)
 
+        self.active_device_index = None
         self.status = "offline"
