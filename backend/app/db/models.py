@@ -372,3 +372,22 @@ class TrainerModelVersion(Base):
     split_summary_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TrainerFillBatch(Base):
+    """Stores one atomic 'fill between frames' operation so it can be cleanly undone."""
+
+    __tablename__ = "trainer_fill_batches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    sample_id: Mapped[int] = mapped_column(ForeignKey("trainer_samples.id", ondelete="CASCADE"), index=True, nullable=False)
+    source_start_frame: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_end_frame: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_frame: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_frame: Mapped[int] = mapped_column(Integer, nullable=False)
+    labels_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    created_frame_ids_json: Mapped[list[int]] = mapped_column(JSON, default=list, nullable=False)
+    previous_snapshots_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    undone: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(64), default="admin", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

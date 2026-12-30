@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import PROJECT_ROOT, config_manager, env_settings
 from app.db.database import SessionLocal
-from app.db.models import TrainerFrameAnnotation, TrainerModelVersion, TrainerSample
+from app.db.models import TrainerFillBatch, TrainerFrameAnnotation, TrainerModelVersion, TrainerSample
 from app.events.verifier.gemini_verifier import _blur_faces
 from app.services.gemini_gateway import gemini_gateway
 
@@ -1226,6 +1226,363 @@ class ModelTrainerService:
             "end_frame": end_frame,
             "interpolated_count": len(saved),
             "frames": saved,
+        }
+
+    # ── Fill Between Frames (Atomic single DB commit + Undo + Conflict Guard) ──
+    def _pair_boxes_for_fill(
+        self,
+        start_boxes: list[dict[str, Any]],
+        end_boxes: list[dict[str, Any]],
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Pair boxes between start and end frames (same label first, then positional)."""
+        if not start_boxes or not end_boxes:
+            return []
+        used_end: set[int] = set()
+        pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        # 1. Exact label matches in order
+        for sb in start_boxes:
+            s_lbl = str(sb.get("label") or "").strip().lower()
+            match_idx = next(
+                (i for i, eb in enumerate(end_boxes) if i not in used_end and str(eb.get("label") or "").strip().lower() == s_lbl),
+                None,
+            )
+            if match_idx is not None:
+                used_end.add(match_idx)
+                pairs.append((sb, end_boxes[match_idx]))
+        # 2. Fallback: match remaining boxes by index
+        rem_start = [sb for sb in start_boxes if all(sb is not p[0] for p in pairs)]
+        rem_end = [eb for i, eb in enumerate(end_boxes) if i not in used_end]
+        for sb, eb in zip(rem_start, rem_end):
+            pairs.append((sb, eb))
+        return pairs
+
+    def _snapshot_annotation(self, ann: TrainerFrameAnnotation) -> dict[str, Any]:
+        return {
+            "id": ann.id,
+            "frame_idx": ann.frame_idx,
+            "time_s": ann.time_s,
+            "image_path": ann.image_path,
+            "label": ann.label,
+            "labels_json": list(ann.labels_json or []),
+            "note": ann.note or "",
+            "is_negative": bool(ann.is_negative),
+            "approved_boxes_json": list(ann.approved_boxes_json or []),
+            "suggested_boxes_json": list(ann.suggested_boxes_json or []),
+            "features_json": dict(ann.features_json or {}),
+            "fingerprint_json": dict(ann.fingerprint_json) if ann.fingerprint_json else None,
+            "suggestion_source": ann.suggestion_source or "human",
+            "approval_status": ann.approval_status or "approved",
+            "approved": bool(ann.approved),
+            "approved_by": ann.approved_by,
+            "approved_at": ann.approved_at.isoformat() if ann.approved_at else None,
+            "include_in_memory": bool(ann.include_in_memory),
+        }
+
+    def get_latest_fill_batch(self, db: Session, sample_id: int) -> dict[str, Any] | None:
+        b = (
+            db.query(TrainerFillBatch)
+            .filter(TrainerFillBatch.sample_id == sample_id, TrainerFillBatch.undone.is_(False))
+            .order_by(TrainerFillBatch.id.desc())
+            .first()
+        )
+        if not b:
+            return None
+        return {
+            "id": b.id,
+            "sample_id": b.sample_id,
+            "source_start_frame": b.source_start_frame,
+            "source_end_frame": b.source_end_frame,
+            "start_frame": b.start_frame,
+            "end_frame": b.end_frame,
+            "labels": list(b.labels_json or []),
+            "filled_count": len(b.created_frame_ids_json or []) + len(b.previous_snapshots_json or []),
+            "created_at": b.created_at.isoformat() if b.created_at else None,
+        }
+
+    def fill_between_frames(
+        self,
+        db: Session,
+        sample: TrainerSample,
+        *,
+        start_frame: int,
+        end_frame: int,
+        overwrite_manual: bool = False,
+        username: str = "admin",
+    ) -> dict[str, Any]:
+        """Atomically fill every frame strictly between start_frame and end_frame (step=1, none skipped).
+
+        Rules:
+        - Both endpoint frames must exist and share the exact same normalized label set.
+        - Copies labels and description (note) to every frame in between.
+        - If both endpoints have boxes, smoothly interpolates each paired box and marks source='auto'.
+        - Never overwrites manually labelled frames unless overwrite_manual=True.
+        - Warns if gap > 100 frames (over_limit_warning=True with exact gap_count).
+        - Saves all frames + undo batch record in ONE single database commit.
+        """
+        sf = int(start_frame)
+        ef = int(end_frame)
+        if sf > ef:
+            sf, ef = ef, sf
+        if ef - sf <= 1:
+            raise ValueError("No frames in between to fill (frames must be at least 2 apart).")
+
+        a_start = (
+            db.query(TrainerFrameAnnotation)
+            .filter(TrainerFrameAnnotation.sample_id == sample.id, TrainerFrameAnnotation.frame_idx == sf)
+            .first()
+        )
+        a_end = (
+            db.query(TrainerFrameAnnotation)
+            .filter(TrainerFrameAnnotation.sample_id == sample.id, TrainerFrameAnnotation.frame_idx == ef)
+            .first()
+        )
+        if not a_start or not a_end:
+            raise ValueError(f"Both frame #{sf} and frame #{ef} must be saved before filling between them.")
+
+        labels_start = sorted({str(l).strip().lower() for l in (a_start.labels_json or [a_start.label]) if str(l).strip()})
+        labels_end = sorted({str(l).strip().lower() for l in (a_end.labels_json or [a_end.label]) if str(l).strip()})
+        if labels_start != labels_end:
+            raise ValueError(
+                f"Frames #{sf} ({', '.join(labels_start)}) and #{ef} ({', '.join(labels_end)}) have different labels — fill skipped."
+            )
+
+        inner_start = sf + 1
+        inner_end = ef - 1
+        targets = list(range(inner_start, inner_end + 1))
+        gap_count = len(targets)
+        over_limit_warning = gap_count > 100
+
+        existing_rows = (
+            db.query(TrainerFrameAnnotation)
+            .filter(
+                TrainerFrameAnnotation.sample_id == sample.id,
+                TrainerFrameAnnotation.frame_idx.in_(targets),
+            )
+            .all()
+        )
+        existing_by_idx = {int(r.frame_idx): r for r in existing_rows}
+
+        manual_conflicts = sorted(
+            fi for fi, row in existing_by_idx.items()
+            if (row.suggestion_source or "human") != "auto_fill"
+        )
+        if manual_conflicts and not overwrite_manual:
+            return {
+                "status": "needs_overwrite_confirm",
+                "source_start_frame": sf,
+                "source_end_frame": ef,
+                "start_frame": inner_start,
+                "end_frame": inner_end,
+                "gap_count": gap_count,
+                "over_limit_warning": over_limit_warning,
+                "labels": labels_start,
+                "conflict_frames": manual_conflicts,
+                "conflict_details": [
+                    {
+                        "frame_idx": fi,
+                        "labels": list(existing_by_idx[fi].labels_json or [existing_by_idx[fi].label]),
+                        "note": existing_by_idx[fi].note or "",
+                    }
+                    for fi in manual_conflicts
+                ],
+            }
+
+        # Prepare boxes (smoothly interpolate ONLY when both endpoints have boxes)
+        start_boxes = list(a_start.approved_boxes_json or [])
+        end_boxes = list(a_end.approved_boxes_json or [])
+        box_pairs = self._pair_boxes_for_fill(start_boxes, end_boxes)
+        copied_note = (a_start.note or "").strip() or (a_end.note or "").strip()
+        is_neg = bool(a_start.is_negative and a_end.is_negative)
+        include_mem = bool(a_start.include_in_memory or a_end.include_in_memory)
+        primary_lbl = labels_start[0] if labels_start else "normal"
+        now_dt = datetime.now(timezone.utc)
+
+        # Open video ONCE to capture real JPEGs + timestamps + fingerprints
+        _ensure_dirs()
+        sample_frame_dir = FRAMES_DIR / f"sample_{sample.id}"
+        sample_frame_dir.mkdir(parents=True, exist_ok=True)
+        cap = None
+        fps = float(sample.fps or 30.0)
+        src = Path(sample.file_path)
+        if sample.media_type == "video" and src.exists():
+            cap = cv2.VideoCapture(str(src))
+            if cap.isOpened():
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or fps or 30.0)
+            else:
+                cap.release()
+                cap = None
+
+        created_rows: list[TrainerFrameAnnotation] = []
+        previous_snapshots: list[dict[str, Any]] = []
+        try:
+            if cap is not None:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, inner_start)
+            for fi in targets:
+                t_s = round(fi / max(1e-3, fps), 3)
+                out_img = sample_frame_dir / f"f_{fi:06d}.jpg"
+                fp = None
+                if cap is not None:
+                    ok, fr = cap.read()
+                    if ok and fr is not None:
+                        cv2.imwrite(str(out_img), fr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                        fp = compute_frame_fingerprint(fr)
+
+                # Smooth linear interpolation for every paired box, marked source="auto"
+                frac = (fi - sf) / max(1, ef - sf)
+                interp_boxes: list[dict[str, Any]] = []
+                if not is_neg and box_pairs:
+                    for sb, eb in box_pairs:
+                        interp_boxes.append({
+                            "label": str(sb.get("label") or primary_lbl).strip().lower(),
+                            "x1": round(float(sb["x1"]) + frac * (float(eb["x1"]) - float(sb["x1"])), 4),
+                            "y1": round(float(sb["y1"]) + frac * (float(eb["y1"]) - float(sb["y1"])), 4),
+                            "x2": round(float(sb["x2"]) + frac * (float(eb["x2"]) - float(sb["x2"])), 4),
+                            "y2": round(float(sb["y2"]) + frac * (float(eb["y2"]) - float(sb["y2"])), 4),
+                            "source": "auto",
+                        })
+
+                existing = existing_by_idx.get(fi)
+                if existing is not None:
+                    previous_snapshots.append(self._snapshot_annotation(existing))
+                    existing.file_sha256 = sample.file_sha256
+                    existing.time_s = t_s
+                    if out_img.exists():
+                        existing.image_path = str(out_img)
+                    existing.label = primary_lbl
+                    existing.labels_json = labels_start
+                    existing.note = copied_note
+                    if fp is not None:
+                        existing.fingerprint_json = fp
+                    existing.is_negative = is_neg
+                    existing.approved_boxes_json = interp_boxes
+                    existing.suggestion_source = "auto_fill"
+                    existing.approval_status = "approved"
+                    existing.approved = True
+                    existing.approved_by = username
+                    existing.approved_at = now_dt
+                    existing.include_in_memory = include_mem
+                else:
+                    new_ann = TrainerFrameAnnotation(
+                        sample_id=sample.id,
+                        file_sha256=sample.file_sha256,
+                        frame_idx=fi,
+                        time_s=t_s,
+                        image_path=str(out_img),
+                        label=primary_lbl,
+                        labels_json=labels_start,
+                        note=copied_note,
+                        fingerprint_json=fp,
+                        is_negative=is_neg,
+                        suggested_boxes_json=[],
+                        approved_boxes_json=interp_boxes,
+                        features_json={},
+                        suggestion_source="auto_fill",
+                        approval_status="approved",
+                        approved=True,
+                        approved_by=username,
+                        approved_at=now_dt,
+                        include_in_memory=include_mem,
+                    )
+                    db.add(new_ann)
+                    created_rows.append(new_ann)
+        finally:
+            if cap is not None:
+                cap.release()
+
+        # Assign auto-increment IDs within the SAME transaction before committing once
+        db.flush()
+        batch = TrainerFillBatch(
+            sample_id=sample.id,
+            source_start_frame=sf,
+            source_end_frame=ef,
+            start_frame=inner_start,
+            end_frame=inner_end,
+            labels_json=labels_start,
+            created_frame_ids_json=[int(r.id) for r in created_rows],
+            previous_snapshots_json=previous_snapshots,
+            undone=False,
+            created_by=username,
+        )
+        db.add(batch)
+        # ONE SINGLE atomic database commit for the entire fill + undo record
+        db.commit()
+        db.refresh(batch)
+
+        return {
+            "status": "applied",
+            "batch_id": batch.id,
+            "source_start_frame": sf,
+            "source_end_frame": ef,
+            "start_frame": inner_start,
+            "end_frame": inner_end,
+            "gap_count": gap_count,
+            "filled_count": gap_count,
+            "created_count": len(created_rows),
+            "overwritten_count": len(previous_snapshots),
+            "interpolated_boxes": len(box_pairs) if not is_neg else 0,
+            "labels": labels_start,
+            "over_limit_warning": over_limit_warning,
+        }
+
+    def undo_last_fill(self, db: Session, sample_id: int) -> dict[str, Any]:
+        """Atomically undo the latest fill-between-frames operation for a sample."""
+        batch = (
+            db.query(TrainerFillBatch)
+            .filter(TrainerFillBatch.sample_id == sample_id, TrainerFillBatch.undone.is_(False))
+            .order_by(TrainerFillBatch.id.desc())
+            .first()
+        )
+        if not batch:
+            raise ValueError("No fill-between-frames action available to undo.")
+
+        removed_count = 0
+        created_ids = list(batch.created_frame_ids_json or [])
+        if created_ids:
+            to_del = (
+                db.query(TrainerFrameAnnotation)
+                .filter(TrainerFrameAnnotation.id.in_(created_ids))
+                .all()
+            )
+            for row in to_del:
+                db.delete(row)
+                removed_count += 1
+
+        restored_count = 0
+        for snap in (batch.previous_snapshots_json or []):
+            row = (
+                db.query(TrainerFrameAnnotation)
+                .filter(TrainerFrameAnnotation.id == int(snap["id"]))
+                .first()
+            )
+            if row:
+                row.time_s = snap["time_s"]
+                row.image_path = snap["image_path"]
+                row.label = snap["label"]
+                row.labels_json = snap["labels_json"]
+                row.note = snap["note"]
+                row.is_negative = bool(snap["is_negative"])
+                row.approved_boxes_json = snap["approved_boxes_json"]
+                row.suggested_boxes_json = snap["suggested_boxes_json"]
+                row.features_json = snap["features_json"]
+                row.fingerprint_json = snap["fingerprint_json"]
+                row.suggestion_source = snap["suggestion_source"]
+                row.approval_status = snap["approval_status"]
+                row.approved = bool(snap["approved"])
+                row.approved_by = snap["approved_by"]
+                row.approved_at = datetime.fromisoformat(snap["approved_at"]) if snap.get("approved_at") else None
+                row.include_in_memory = bool(snap["include_in_memory"])
+                restored_count += 1
+
+        batch.undone = True
+        # Single atomic commit for undo
+        db.commit()
+        return {
+            "status": "undone",
+            "batch_id": batch.id,
+            "start_frame": batch.start_frame,
+            "end_frame": batch.end_frame,
+            "removed_count": removed_count,
+            "restored_count": restored_count,
         }
 
     # ── 3-Tier Test Engine (Exact Hash | Frame Similarity | AI Estimate) ──

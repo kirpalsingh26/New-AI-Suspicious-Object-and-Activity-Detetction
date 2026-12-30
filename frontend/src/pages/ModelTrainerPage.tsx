@@ -51,8 +51,38 @@ interface TrainerFrame {
   is_negative: boolean;
   approved_boxes: TrainerBox[];
   suggested_boxes: TrainerBox[];
+  suggestion_source?: string;
   include_in_memory: boolean;
   approved: boolean;
+}
+
+interface FillBatchInfo {
+  id: number;
+  sample_id: number;
+  source_start_frame: number;
+  source_end_frame: number;
+  start_frame: number;
+  end_frame: number;
+  labels: string[];
+  filled_count: number;
+  created_at?: string | null;
+}
+
+interface FillPromptState {
+  sampleId: number;
+  startFrame: number;
+  endFrame: number;
+  innerStart: number;
+  innerEnd: number;
+  gapCount: number;
+  labels: string[];
+  overLimit: boolean;
+  conflictFrames?: number[];
+  conflictDetails?: Array<{ frame_idx: number; labels: string[]; note: string }>;
+}
+
+function normLabelsKey(labels: string[]): string {
+  return [...new Set(labels.map((l) => l.trim().toLowerCase()).filter(Boolean))].sort().join('|');
 }
 
 interface VideoFrameResponse {
@@ -230,6 +260,9 @@ export function ModelTrainerPage({ user }: { user: User }) {
   const [rangeStep, setRangeStep] = useState(1);
   const [fillingGap, setFillingGap] = useState(false);
   const [autoFillGap, setAutoFillGap] = useState(false);
+  const [fillPrompt, setFillPrompt] = useState<FillPromptState | null>(null);
+  const [latestFillBatch, setLatestFillBatch] = useState<FillBatchInfo | null>(null);
+  const [undoingFill, setUndoingFill] = useState(false);
 
   // Visual Object Tracker state
   const [trackerType, setTrackerType] = useState<'csrt' | 'kcf'>('csrt');
@@ -310,10 +343,15 @@ export function ModelTrainerPage({ user }: { user: User }) {
 
   const loadTaughtList = useCallback(async (sampleId: number) => {
     try {
-      const list = await apiFetch<TrainerFrame[]>(`/api/trainer/samples/${sampleId}/frames?include_images=false`);
+      const [list, latestRes] = await Promise.all([
+        apiFetch<TrainerFrame[]>(`/api/trainer/samples/${sampleId}/frames?include_images=false`),
+        apiFetch<{ batch: FillBatchInfo | null }>(`/api/trainer/samples/${sampleId}/fill-between/latest`),
+      ]);
       setTaughtList(list);
+      setLatestFillBatch(latestRes?.batch ?? null);
     } catch {
       setTaughtList([]);
+      setLatestFillBatch(null);
     }
   }, []);
 
@@ -351,6 +389,7 @@ export function ModelTrainerPage({ user }: { user: User }) {
 
   const openSampleForTeach = useCallback(async (s: TrainerSample) => {
     setIsPlaying(false);
+    setFillPrompt(null);
     setSelectedSampleId(s.id);
     setShowUpload(false);
     setError('');
@@ -397,13 +436,42 @@ export function ModelTrainerPage({ user }: { user: User }) {
       }
       dirtyRef.current = false;
       setSaveState('saved');
+      // Check if an earlier saved frame has the EXACT SAME label set -> prompt "Apply '<label>' to all frames X to Y?"
+      const savedKey = normLabelsKey(payload.labels);
+      const matchingPrev = taughtList
+        .filter((tf) => tf.frame_idx < fidx && normLabelsKey(tf.labels?.length ? tf.labels : [tf.label]) === savedKey)
+        .sort((a, b) => b.frame_idx - a.frame_idx)[0];
+      if (!autoFillGap && matchingPrev && fidx - matchingPrev.frame_idx > 1) {
+        const innerStart = matchingPrev.frame_idx + 1;
+        const innerEnd = fidx - 1;
+        const existingInRange = taughtList.filter(
+          (tf) => tf.frame_idx >= innerStart && tf.frame_idx <= innerEnd
+        );
+        const alreadyFilledAll =
+          existingInRange.length === innerEnd - innerStart + 1 &&
+          existingInRange.every((tf) => normLabelsKey(tf.labels?.length ? tf.labels : [tf.label]) === savedKey);
+        if (!alreadyFilledAll) {
+          setFillPrompt({
+            sampleId,
+            startFrame: matchingPrev.frame_idx,
+            endFrame: fidx,
+            innerStart,
+            innerEnd,
+            gapCount: innerEnd - innerStart + 1,
+            labels: payload.labels,
+            overLimit: innerEnd - innerStart + 1 > 100,
+          });
+        }
+      } else if (matchingPrev && normLabelsKey(matchingPrev.labels?.length ? matchingPrev.labels : [matchingPrev.label]) !== savedKey) {
+        setFillPrompt(null);
+      }
       loadTaughtList(sampleId);
       loadAll();
     } catch (e) {
       setSaveState('error');
       setError(e instanceof Error ? e.message : 'Autosave failed');
     }
-  }, [autoFillGap, prevSavedFrame, loadAll, loadTaughtList]);
+  }, [autoFillGap, prevSavedFrame, taughtList, loadAll, loadTaughtList]);
 
   // Debounced autosave
   useEffect(() => {
@@ -558,6 +626,80 @@ export function ModelTrainerPage({ user }: { user: User }) {
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No previous saved frame to copy');
+    }
+  };
+
+  const handleConfirmFillBetween = async (overwriteManual = false) => {
+    if (!fillPrompt) return;
+    setFillingGap(true);
+    setError('');
+    try {
+      const res = await apiFetch<{
+        status: 'applied' | 'needs_overwrite_confirm';
+        batch_id?: number;
+        filled_count?: number;
+        start_frame: number;
+        end_frame: number;
+        gap_count: number;
+        over_limit_warning: boolean;
+        interpolated_boxes?: number;
+        conflict_frames?: number[];
+        conflict_details?: Array<{ frame_idx: number; labels: string[]; note: string }>;
+      }>(`/api/trainer/samples/${fillPrompt.sampleId}/fill-between`, {
+        method: 'POST',
+        body: JSON.stringify({
+          start_frame: fillPrompt.startFrame,
+          end_frame: fillPrompt.endFrame,
+          overwrite_manual: overwriteManual,
+        }),
+      });
+      if (res.status === 'needs_overwrite_confirm') {
+        setFillPrompt((prev) =>
+          prev
+            ? {
+                ...prev,
+                conflictFrames: res.conflict_frames || [],
+                conflictDetails: res.conflict_details || [],
+              }
+            : null
+        );
+        return;
+      }
+      const labelText = fillPrompt.labels.join(', ');
+      const boxNote = (res.interpolated_boxes ?? 0) > 0 ? ` (${res.interpolated_boxes} box track(s) interpolated and marked 'auto')` : '';
+      setNotice(`Applied '${labelText}' to frames ${res.start_frame}–${res.end_frame} (${res.filled_count} frame(s))${boxNote}.`);
+      setFillPrompt(null);
+      await loadTaughtList(fillPrompt.sampleId);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Fill between frames failed');
+    } finally {
+      setFillingGap(false);
+    }
+  };
+
+  const handleUndoLastFill = async () => {
+    if (selectedSampleId === null || !latestFillBatch) return;
+    setUndoingFill(true);
+    setError('');
+    try {
+      const res = await apiFetch<{
+        status: string;
+        start_frame: number;
+        end_frame: number;
+        removed_count: number;
+        restored_count: number;
+      }>(`/api/trainer/samples/${selectedSampleId}/fill-between/undo`, { method: 'POST' });
+      setNotice(
+        `Undid fill for frames ${res.start_frame}–${res.end_frame} (removed ${res.removed_count}, restored ${res.restored_count}).`
+      );
+      await loadTaughtList(selectedSampleId);
+      await loadVideoFrame(selectedSampleId, currentFrameIdx, selectedSample?.primary_label || 'handgun');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Undo failed');
+    } finally {
+      setUndoingFill(false);
     }
   };
 
@@ -1187,7 +1329,7 @@ export function ModelTrainerPage({ user }: { user: User }) {
 
                     <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
                       {!frameNeg && boxes.map((b, i) => {
-                        const col = BOX_COLORS[i % BOX_COLORS.length];
+                        const col = b.source === 'auto' ? '#F59E0B' : BOX_COLORS[i % BOX_COLORS.length];
                         const isHi = hoveredBoxIdx === i;
                         return (
                           <g key={i}>
@@ -1199,6 +1341,7 @@ export function ModelTrainerPage({ user }: { user: User }) {
                               fill={isHi ? `${col}38` : `${col}1E`}
                               stroke={col}
                               strokeWidth={isHi ? '0.9' : '0.55'}
+                              strokeDasharray={b.source === 'auto' ? '1.6 0.9' : undefined}
                             />
                             <text
                               x={b.x1 * 100 + 0.7}
@@ -1208,7 +1351,7 @@ export function ModelTrainerPage({ user }: { user: User }) {
                               fontWeight="600"
                               style={{ paintOrder: 'stroke', stroke: '#111111', strokeWidth: '0.6px' }}
                             >
-                              {b.label}
+                              {b.source === 'auto' ? `${b.label} (auto)` : b.label}
                             </text>
                           </g>
                         );
@@ -1284,18 +1427,23 @@ export function ModelTrainerPage({ user }: { user: User }) {
                       />
                     )}
 
-                    {/* Taught-frame tick markers on the track */}
+                    {/* Taught-frame tick markers on the track (lighter green for auto-filled frames) */}
                     {maxFrame > 0 && taughtList.map((tf) => {
                       const pct = Math.max(0, Math.min(100, (tf.frame_idx / maxFrame) * 100));
+                      const isAutoFill = tf.suggestion_source === 'auto_fill';
                       return (
                         <button
                           key={tf.id}
                           type="button"
-                          title={`Saved frame #${tf.frame_idx} (${tf.labels.join(', ')})`}
+                          title={`${isAutoFill ? 'Auto-filled' : 'Saved'} frame #${tf.frame_idx} (${tf.labels.join(', ')})`}
                           onClick={() => loadVideoFrame(selectedSample.id, tf.frame_idx, selectedSample.primary_label)}
                           style={{ left: `${pct}%` }}
                           className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-3.5 rounded-full z-10 cursor-pointer ring-1 ring-white/80 transition-transform hover:scale-125 ${
-                            tf.is_negative ? 'bg-muted' : 'bg-low'
+                            tf.is_negative
+                              ? 'bg-muted'
+                              : isAutoFill
+                              ? 'bg-[#86B898]'
+                              : 'bg-low'
                           }`}
                         />
                       );
@@ -1374,9 +1522,71 @@ export function ModelTrainerPage({ user }: { user: User }) {
                     </form>
                   </div>
 
+                  {/* Fill Between Frames confirmation prompt ("Apply 'punching' to all frames 2 to 9?") */}
+                  {canEdit && fillPrompt && (
+                    <div className="px-3.5 py-3 rounded-xl bg-accent-soft border border-accent/35 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="text-[13px] font-medium text-ink">
+                          Apply <span className="font-semibold text-accent">&apos;{fillPrompt.labels.join(', ')}&apos;</span> to all frames{' '}
+                          <span className="font-mono font-semibold">{fillPrompt.innerStart}</span> to{' '}
+                          <span className="font-mono font-semibold">{fillPrompt.innerEnd}</span>?
+                          <span className="text-muted font-normal ml-1.5">({fillPrompt.gapCount} frame(s), step 1)</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setFillPrompt(null)}
+                            disabled={fillingGap}
+                          >
+                            Cancel
+                          </Button>
+                          {fillPrompt.conflictFrames && fillPrompt.conflictFrames.length > 0 ? (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => handleConfirmFillBetween(true)}
+                              disabled={fillingGap}
+                            >
+                              {fillingGap ? 'Applying…' : 'Overwrite & Apply'}
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => handleConfirmFillBetween(false)}
+                              disabled={fillingGap}
+                            >
+                              {fillingGap ? 'Applying…' : 'Apply'}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {fillPrompt.overLimit && (
+                        <div className="flex items-center gap-2 text-[12px] text-high bg-high-soft border border-high/30 rounded-lg px-2.5 py-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Warning: Large gap ({fillPrompt.gapCount} frames, over 100). Applying will save every frame in between in one operation.
+                          </span>
+                        </div>
+                      )}
+
+                      {fillPrompt.conflictFrames && fillPrompt.conflictFrames.length > 0 && (
+                        <div className="flex items-start gap-2 text-[12px] text-critical bg-critical-soft border border-critical/30 rounded-lg px-2.5 py-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>
+                            Frame(s) #{fillPrompt.conflictFrames.join(', #')} already have labels you added yourself. Click{' '}
+                            <strong>Overwrite &amp; Apply</strong> only if you want to replace them.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* One-click Fill Gap between previous saved frame and current frame */}
-                  {canEdit && prevSavedFrame && gapFrameCount > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-accent-soft border border-accent/25">
+                  {canEdit && !fillPrompt && prevSavedFrame && gapFrameCount > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-accent-soft/60 border border-accent/20">
                       <div className="text-[12.5px] text-ink">
                         <span className="font-semibold">Gap detected:</span>{' '}
                         <span className="font-mono">{gapFrameCount}</span> frame(s) between{' '}
@@ -1386,14 +1596,14 @@ export function ModelTrainerPage({ user }: { user: User }) {
                       </div>
                       <Button
                         size="sm"
-                        variant="primary"
+                        variant="secondary"
                         onClick={handleFillFromPrevious}
                         disabled={fillingGap}
                       >
                         <Layers className="w-3.5 h-3.5" />
                         {fillingGap
                           ? 'Filling…'
-                          : `Fill #${prevSavedFrame.frame_idx} → #${currentFrameIdx} (all frames)`}
+                          : `Fill #${prevSavedFrame.frame_idx} → #${currentFrameIdx}`}
                       </Button>
                     </div>
                   )}
@@ -1401,29 +1611,49 @@ export function ModelTrainerPage({ user }: { user: User }) {
 
                 {/* Taught Timeline Strip */}
                 <div className="px-5 py-3 border-t border-line bg-subtle/40 space-y-2">
-                  <div className="flex items-center justify-between text-[12px]">
-                    <span className="font-medium text-ink">Saved frames ({taughtList.length})</span>
-                    <span className="text-muted">Green = labeled · Gray = negative</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="font-medium text-ink">Saved frames ({taughtList.length})</span>
+                      <span className="text-muted text-[11.5px]">Green = manual · Light green = auto-filled · Gray = negative</span>
+                    </div>
+                    {canEdit && latestFillBatch && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={handleUndoLastFill}
+                        disabled={undoingFill}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {undoingFill
+                          ? 'Undoing…'
+                          : `Undo fill (#${latestFillBatch.start_frame}–#${latestFillBatch.end_frame})`}
+                      </Button>
+                    )}
                   </div>
                   {taughtList.length === 0 ? (
                     <p className="text-[12px] text-muted">Start typing a note or drawing a box — frames autosave automatically.</p>
                   ) : (
                     <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                      {taughtList.map((tf) => (
-                        <button
-                          key={tf.id}
-                          type="button"
-                          onClick={() => loadVideoFrame(selectedSample.id, tf.frame_idx, selectedSample.primary_label)}
-                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11.5px] font-mono border ui-transition cursor-pointer ${
-                            tf.frame_idx === currentFrameIdx
-                              ? 'border-accent bg-accent-soft text-accent font-semibold'
-                              : 'border-line bg-card text-ink/80 hover:border-line-strong'
-                          }`}
-                        >
-                          <span className={`w-1.5 h-1.5 rounded-full ${tf.is_negative ? 'bg-muted' : 'bg-low'}`} />
-                          #{tf.frame_idx} ({tf.time_s.toFixed(1)}s)
-                        </button>
-                      ))}
+                      {taughtList.map((tf) => {
+                        const isAutoFill = tf.suggestion_source === 'auto_fill';
+                        return (
+                          <button
+                            key={tf.id}
+                            type="button"
+                            onClick={() => loadVideoFrame(selectedSample.id, tf.frame_idx, selectedSample.primary_label)}
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11.5px] font-mono border ui-transition cursor-pointer ${
+                              tf.frame_idx === currentFrameIdx
+                                ? 'border-accent bg-accent-soft text-accent font-semibold'
+                                : isAutoFill
+                                ? 'border-[#86B898]/60 bg-[#EBF5EE] text-ink/75 hover:border-low/60'
+                                : 'border-line bg-card text-ink/85 hover:border-line-strong'
+                            }`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${tf.is_negative ? 'bg-muted' : isAutoFill ? 'bg-[#86B898]' : 'bg-low'}`} />
+                            #{tf.frame_idx} ({tf.time_s.toFixed(1)}s)
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1565,6 +1795,9 @@ export function ModelTrainerPage({ user }: { user: User }) {
                               }}
                               className="w-24 bg-card border border-line rounded px-1.5 py-0.5 text-[12px]"
                             />
+                            {b.source === 'auto' && (
+                              <Badge tone="high">auto</Badge>
+                            )}
                             {b.source?.startsWith('tracker') && (
                               <Badge tone="neutral">tracked</Badge>
                             )}

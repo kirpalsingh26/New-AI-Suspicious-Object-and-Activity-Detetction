@@ -442,6 +442,56 @@ def interpolate_boxes_endpoint(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+class FillBetweenRequest(BaseModel):
+    start_frame: int = Field(ge=0)
+    end_frame: int = Field(ge=0)
+    overwrite_manual: bool = False
+
+
+@router.get("/samples/{sample_id}/fill-between/latest")
+def get_latest_fill_endpoint(
+    sample_id: int,
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return {"batch": pipeline_manager.trainer.get_latest_fill_batch(db, sample_id)}
+
+
+@router.post("/samples/{sample_id}/fill-between")
+def fill_between_endpoint(
+    sample_id: int,
+    payload: FillBetweenRequest,
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    s = db.query(TrainerSample).filter(TrainerSample.id == sample_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Sample not found")
+    try:
+        return pipeline_manager.trainer.fill_between_frames(
+            db,
+            s,
+            start_frame=payload.start_frame,
+            end_frame=payload.end_frame,
+            overwrite_manual=payload.overwrite_manual,
+            username=user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/samples/{sample_id}/fill-between/undo")
+def undo_fill_endpoint(
+    sample_id: int,
+    _: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    try:
+        return pipeline_manager.trainer.undo_last_fill(db, sample_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.post("/test")
 def test_against_trainer(
     file: UploadFile = File(...),
