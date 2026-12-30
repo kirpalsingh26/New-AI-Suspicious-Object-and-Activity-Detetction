@@ -44,6 +44,22 @@ async def lifespan(_app: FastAPI):
                 conn.exec_driver_sql("ALTER TABLE gemini_usage ADD COLUMN daily_exhausted BOOLEAN NOT NULL DEFAULT 0")
             if "retry_not_before_ts" not in gcols:
                 conn.exec_driver_sql("ALTER TABLE gemini_usage ADD COLUMN retry_not_before_ts FLOAT NOT NULL DEFAULT 0")
+        tscols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(trainer_samples)").fetchall()]
+        if tscols:
+            if "fps" not in tscols:
+                conn.exec_driver_sql("ALTER TABLE trainer_samples ADD COLUMN fps FLOAT NOT NULL DEFAULT 0")
+            if "total_video_frames" not in tscols:
+                conn.exec_driver_sql("ALTER TABLE trainer_samples ADD COLUMN total_video_frames INTEGER NOT NULL DEFAULT 0")
+        tfcols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(trainer_frame_annotations)").fetchall()]
+        if tfcols:
+            if "file_sha256" not in tfcols:
+                conn.exec_driver_sql("ALTER TABLE trainer_frame_annotations ADD COLUMN file_sha256 VARCHAR(64) NOT NULL DEFAULT ''")
+            if "labels_json" not in tfcols:
+                conn.exec_driver_sql("ALTER TABLE trainer_frame_annotations ADD COLUMN labels_json JSON NOT NULL DEFAULT '[]'")
+            if "note" not in tfcols:
+                conn.exec_driver_sql("ALTER TABLE trainer_frame_annotations ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+            if "fingerprint_json" not in tfcols:
+                conn.exec_driver_sql("ALTER TABLE trainer_frame_annotations ADD COLUMN fingerprint_json JSON")
         conn.commit()
     db = SessionLocal()
     try:

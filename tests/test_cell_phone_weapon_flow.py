@@ -89,6 +89,11 @@ def test_gemini_candidate_crop_does_not_self_cooldown(monkeypatch):
         lambda: {"enabled": True, "daily_call_limit": 50, "per_event_cooldown_seconds": 30},
     )
     monkeypatch.setattr(
+        gv.gateway,
+        "quota_snapshot",
+        lambda: {"remaining_calls": 10, "minute_calls_remaining": 4},
+    )
+    monkeypatch.setattr(
         gv,
         "verify_frames",
         lambda **kw: (called.append(kw), {"status": "completed", "verdict": "uncertain"})[1],

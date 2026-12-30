@@ -77,6 +77,72 @@ class GeminiBoxSuggestionSchema(BaseModel):
     note: str = Field(default="")
 
 
+class TrainerTestEstimateSchema(BaseModel):
+    verdict: str = Field(
+        description="Best estimate of what is happening or held in the test video/image; use 'not sure' if unclear or ambiguous."
+    )
+    confidence: float = Field(ge=0.0, le=1.0, description="Confidence 0.0-1.0 based strictly on visible pixels.")
+    labels: list[str] = Field(default_factory=list, description="Concise object/action labels observed.")
+    reason: str = Field(description="Short factual explanation citing visible evidence and any helpful reference example.")
+    unsure: bool = Field(default=False, description="True if occluded, blurry, or ambiguous.")
+
+
+def compute_frame_fingerprint(frame: np.ndarray) -> dict[str, Any]:
+    """Compute a compact perceptual fingerprint (64-bit dHash + normalized HSV histogram).
+
+    Survives re-encoding, resizing, compression, and trimming without external ML dependencies.
+    """
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
+    diff = small[:, 1:] > small[:, :-1]
+    bits = 0
+    for b in diff.flatten():
+        bits = (bits << 1) | int(bool(b))
+    dhash_hex = f"{bits:016x}"
+
+    hsv = cv2.cvtColor(cv2.resize(frame, (160, 120), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 4], [0, 180, 0, 256, 0, 256]).flatten()
+    norm = float(np.linalg.norm(hist))
+    if norm > 1e-9:
+        hist = hist / norm
+    hsv_vec = [round(float(x), 4) for x in hist]
+    return {"dhash": dhash_hex, "hsv": hsv_vec}
+
+
+def frame_similarity(fp_a: dict[str, Any] | None, fp_b: dict[str, Any] | None) -> float:
+    """Return perceptual similarity in [0.0, 1.0] combining dHash (65%) and HSV cosine (35%)."""
+    if not fp_a or not fp_b:
+        return 0.0
+    try:
+        ha = int(str(fp_a.get("dhash", "0")), 16)
+        hb = int(str(fp_b.get("dhash", "0")), 16)
+        hamming = bin(ha ^ hb).count("1")
+        dhash_sim = max(0.0, 1.0 - (hamming / 64.0))
+    except Exception:
+        dhash_sim = 0.0
+
+    va = fp_a.get("hsv")
+    vb = fp_b.get("hsv")
+    if isinstance(va, list) and isinstance(vb, list) and len(va) == len(vb) and len(va) > 0:
+        a = np.asarray(va, dtype=np.float32)
+        b = np.asarray(vb, dtype=np.float32)
+        denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+        hsv_sim = max(0.0, min(1.0, float(np.dot(a, b) / denom))) if denom > 1e-9 else 0.0
+    else:
+        hsv_sim = dhash_sim
+    return round(0.65 * dhash_sim + 0.35 * hsv_sim, 4)
+
+
+def _encode_cv_data_url(frame: np.ndarray, max_dim: int = 720, quality: int = 82) -> str:
+    h, w = frame.shape[:2]
+    scale = min(1.0, max_dim / max(1, max(h, w)))
+    img = cv2.resize(frame, (int(w * scale), int(h * scale))) if scale < 1.0 else frame
+    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+
 def split_samples_by_video(
     samples: list[dict[str, Any]],
     val_ratio: float = 0.25,
@@ -461,10 +527,14 @@ class ModelTrainerService:
             else:
                 ann = TrainerFrameAnnotation(
                     sample_id=sample.id,
+                    file_sha256=sample.file_sha256,
                     frame_idx=fi,
                     time_s=t_s,
                     image_path=str(out_img),
                     label=lbl,
+                    labels_json=[lbl],
+                    note="",
+                    fingerprint_json=compute_frame_fingerprint(frame),
                     is_negative=(sample.is_negative or lbl in NEGATIVE_LABELS),
                     suggested_boxes_json=suggested_boxes,
                     approved_boxes_json=[],
@@ -483,12 +553,18 @@ class ModelTrainerService:
         return [self.serialize_annotation(a) for a in created]
 
     def serialize_annotation(self, a: TrainerFrameAnnotation, include_image: bool = True) -> dict[str, Any]:
+        labels = list(a.labels_json or [])
+        if not labels and a.label:
+            labels = [a.label]
         return {
             "id": a.id,
             "sample_id": a.sample_id,
+            "file_sha256": a.file_sha256 or (a.sample.file_sha256 if a.sample else ""),
             "frame_idx": a.frame_idx,
             "time_s": a.time_s,
             "label": a.label,
+            "labels": labels,
+            "note": a.note or "",
             "is_negative": a.is_negative,
             "suggested_boxes": a.suggested_boxes_json or [],
             "approved_boxes": a.approved_boxes_json or [],
@@ -500,7 +576,955 @@ class ModelTrainerService:
             "approved_by": a.approved_by,
             "approved_at": a.approved_at.isoformat() if a.approved_at else None,
             "include_in_memory": a.include_in_memory,
+            "has_fingerprint": bool(a.fingerprint_json),
             "image_data_url": _encode_file_data_url(Path(a.image_path)) if include_image else "",
+        }
+
+    # ── Frame-by-Frame Teaching (Autosave, Edit, Delete, Range, Copy Prev) ──
+    def extract_sample_frame(self, sample: TrainerSample, frame_idx: int) -> tuple[np.ndarray, float, float, int]:
+        src = Path(sample.file_path)
+        if not src.exists():
+            raise FileNotFoundError(f"Sample file not found: {src}")
+        if sample.media_type == "image":
+            img = cv2.imread(str(src))
+            if img is None:
+                raise ValueError("Cannot decode image file.")
+            return img, 0.0, 1.0, 1
+
+        cap = cv2.VideoCapture(str(src))
+        if not cap.isOpened():
+            raise ValueError("Cannot open video file.")
+        try:
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            if total <= 0:
+                raise ValueError("Video contains no readable frames.")
+            clamped = max(0, min(total - 1, int(frame_idx)))
+            cap.set(cv2.CAP_PROP_POS_FRAMES, clamped)
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                raise ValueError(f"Could not read frame {clamped}.")
+            t_s = round(clamped / max(1e-3, fps), 3)
+            return fr, t_s, round(fps, 3), total
+        finally:
+            cap.release()
+
+    def upsert_taught_frame(
+        self,
+        db: Session,
+        sample: TrainerSample,
+        frame_idx: int,
+        *,
+        note: str,
+        labels: list[str],
+        boxes: list[dict[str, Any]],
+        is_negative: bool = False,
+        include_in_memory: bool = True,
+        username: str = "admin",
+        preloaded_frame: tuple[np.ndarray, float, float, int] | None = None,
+    ) -> TrainerFrameAnnotation:
+        _ensure_dirs()
+        frame, t_s, fps, total = preloaded_frame if preloaded_frame is not None else self.extract_sample_frame(sample, frame_idx)
+        clamped = max(0, min(total - 1, int(frame_idx))) if total > 0 else 0
+        if sample.fps <= 0 and fps > 0:
+            sample.fps = fps
+        if sample.total_video_frames <= 0 and total > 0:
+            sample.total_video_frames = total
+
+        sample_frame_dir = FRAMES_DIR / f"sample_{sample.id}"
+        sample_frame_dir.mkdir(parents=True, exist_ok=True)
+        out_img = sample_frame_dir / f"f_{clamped:06d}.jpg"
+        cv2.imwrite(str(out_img), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+
+        clean_labels = [str(l).strip().lower() for l in (labels or []) if str(l).strip()]
+        neg = bool(is_negative or (clean_labels and all(l in NEGATIVE_LABELS for l in clean_labels)))
+        if neg and not clean_labels:
+            clean_labels = ["normal"]
+        if not clean_labels:
+            clean_labels = [sample.primary_label.strip().lower() or "normal"]
+        primary = clean_labels[0]
+
+        valid_boxes = [] if neg else [
+            {
+                "label": str(b.get("label") or primary).strip().lower(),
+                "x1": round(max(0.0, min(1.0, float(b["x1"]))), 4),
+                "y1": round(max(0.0, min(1.0, float(b["y1"]))), 4),
+                "x2": round(max(0.0, min(1.0, float(b["x2"]))), 4),
+                "y2": round(max(0.0, min(1.0, float(b["y2"]))), 4),
+                "source": str(b.get("source") or "human"),
+            }
+            for b in (boxes or [])
+            if float(b.get("x2", 0)) > float(b.get("x1", 0)) and float(b.get("y2", 0)) > float(b.get("y1", 0))
+        ]
+        fp = compute_frame_fingerprint(frame)
+        feats = _extract_action_features(frame, self.pm)
+
+        ann = (
+            db.query(TrainerFrameAnnotation)
+            .filter(TrainerFrameAnnotation.sample_id == sample.id, TrainerFrameAnnotation.frame_idx == clamped)
+            .first()
+        )
+        now_dt = datetime.now(timezone.utc)
+        if ann is None:
+            ann = TrainerFrameAnnotation(
+                sample_id=sample.id,
+                file_sha256=sample.file_sha256,
+                frame_idx=clamped,
+                time_s=t_s,
+                image_path=str(out_img),
+                label=primary,
+                labels_json=clean_labels,
+                note=note.strip(),
+                fingerprint_json=fp,
+                is_negative=neg,
+                suggested_boxes_json=[],
+                approved_boxes_json=valid_boxes,
+                features_json=feats,
+                suggestion_source="human",
+                approval_status="approved",
+                approved=True,
+                approved_by=username,
+                approved_at=now_dt,
+                include_in_memory=bool(include_in_memory),
+            )
+            db.add(ann)
+        else:
+            ann.file_sha256 = sample.file_sha256
+            ann.time_s = t_s
+            ann.image_path = str(out_img)
+            ann.label = primary
+            ann.labels_json = clean_labels
+            ann.note = note.strip()
+            ann.fingerprint_json = fp
+            ann.is_negative = neg
+            ann.approved_boxes_json = valid_boxes
+            ann.features_json = feats
+            ann.suggestion_source = "human"
+            ann.approval_status = "approved"
+            ann.approved = True
+            ann.approved_by = username
+            ann.approved_at = now_dt
+            ann.include_in_memory = bool(include_in_memory)
+
+        sample.status = "approved"
+        db.commit()
+        db.refresh(ann)
+        return ann
+
+    def delete_taught_frame(self, db: Session, sample_id: int, frame_idx: int) -> bool:
+        ann = (
+            db.query(TrainerFrameAnnotation)
+            .filter(TrainerFrameAnnotation.sample_id == sample_id, TrainerFrameAnnotation.frame_idx == frame_idx)
+            .first()
+        )
+        if not ann:
+            return False
+        try:
+            Path(ann.image_path).unlink(missing_ok=True)
+        except Exception:
+            pass
+        db.delete(ann)
+        db.commit()
+        return True
+
+    def apply_to_range(
+        self,
+        db: Session,
+        sample: TrainerSample,
+        *,
+        start_frame: int,
+        end_frame: int,
+        step: int = 1,
+        note: str,
+        labels: list[str],
+        boxes: list[dict[str, Any]],
+        is_negative: bool = False,
+        include_in_memory: bool = True,
+        username: str = "admin",
+        max_saved: int = 300,
+        skip_existing: bool = False,
+    ) -> list[dict[str, Any]]:
+        lo = max(0, min(int(start_frame), int(end_frame)))
+        hi = max(int(start_frame), int(end_frame))
+        stride = max(1, int(step))
+        targets = list(range(lo, hi + 1, stride))[:max_saved]
+        if skip_existing and targets:
+            existing_set = {
+                int(r[0])
+                for r in db.query(TrainerFrameAnnotation.frame_idx)
+                .filter(
+                    TrainerFrameAnnotation.sample_id == sample.id,
+                    TrainerFrameAnnotation.frame_idx.in_(targets),
+                )
+                .all()
+            }
+            targets = [t for t in targets if t not in existing_set]
+        if not targets:
+            return []
+
+        # Open video ONCE when applying across many frames for fast filling
+        cap = None
+        fps = 1.0
+        total = 1
+        src = Path(sample.file_path)
+        if sample.media_type == "video" and src.exists():
+            cap = cv2.VideoCapture(str(src))
+            if cap.isOpened():
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+                total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            else:
+                cap.release()
+                cap = None
+
+        saved: list[dict[str, Any]] = []
+        try:
+            for fi in targets:
+                preloaded = None
+                if cap is not None and total > 0:
+                    clamped = max(0, min(total - 1, fi))
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, clamped)
+                    ok, fr = cap.read()
+                    if ok and fr is not None:
+                        preloaded = (fr, round(clamped / max(1e-3, fps), 3), round(fps, 3), total)
+                ann = self.upsert_taught_frame(
+                    db,
+                    sample,
+                    fi,
+                    note=note,
+                    labels=labels,
+                    boxes=boxes,
+                    is_negative=is_negative,
+                    include_in_memory=include_in_memory,
+                    username=username,
+                    preloaded_frame=preloaded,
+                )
+                saved.append(self.serialize_annotation(ann, include_image=False))
+        finally:
+            if cap is not None:
+                cap.release()
+        return saved
+
+    def copy_previous_frame(
+        self,
+        db: Session,
+        sample: TrainerSample,
+        frame_idx: int,
+        username: str = "admin",
+    ) -> TrainerFrameAnnotation | None:
+        prev = (
+            db.query(TrainerFrameAnnotation)
+            .filter(TrainerFrameAnnotation.sample_id == sample.id, TrainerFrameAnnotation.frame_idx < int(frame_idx))
+            .order_by(TrainerFrameAnnotation.frame_idx.desc())
+            .first()
+        )
+        if prev is None:
+            return None
+        return self.upsert_taught_frame(
+            db,
+            sample,
+            frame_idx,
+            note=prev.note or "",
+            labels=list(prev.labels_json or [prev.label]),
+            boxes=list(prev.approved_boxes_json or []),
+            is_negative=prev.is_negative,
+            include_in_memory=prev.include_in_memory,
+            username=username,
+        )
+
+    def _create_opencv_tracker(self, tracker_type: str = "csrt") -> tuple[Any, str]:
+        tt = (tracker_type or "csrt").strip().lower()
+        if tt == "csrt" and hasattr(cv2, "TrackerCSRT_create") and hasattr(cv2, "TrackerCSRT_Params"):
+            try:
+                params = cv2.TrackerCSRT_Params()
+                params.use_hog = True
+                params.use_color_names = True
+                params.use_gray = True
+                params.use_segmentation = True
+                params.use_channel_weights = True
+                params.padding = 3.0
+                params.psr_threshold = 0.045
+                params.template_size = 240.0
+                return cv2.TrackerCSRT_create(params), "csrt"
+            except Exception:
+                pass
+
+        candidates = []
+        if tt == "kcf":
+            candidates = [("kcf", "TrackerKCF_create"), ("csrt", "TrackerCSRT_create"), ("mil", "TrackerMIL_create")]
+        elif tt == "mil":
+            candidates = [("mil", "TrackerMIL_create"), ("csrt", "TrackerCSRT_create")]
+        else:
+            candidates = [("csrt", "TrackerCSRT_create"), ("kcf", "TrackerKCF_create"), ("mil", "TrackerMIL_create")]
+        legacy = getattr(cv2, "legacy", None)
+        for name, fn_name in candidates:
+            fn = getattr(cv2, fn_name, None) or (getattr(legacy, fn_name, None) if legacy else None)
+            if callable(fn):
+                return fn(), name
+        raise RuntimeError("No OpenCV object tracker available in this environment.")
+
+    def _crop_hsv_hist(self, frame: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray | None:
+        fh, fw = frame.shape[:2]
+        x1, y1 = max(0, x), max(0, y)
+        x2, y2 = min(fw, x + w), min(fh, y + h)
+        if x2 - x1 < 4 or y2 - y1 < 4:
+            return None
+        crop = frame[y1:y2, x1:x2]
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [16, 16], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
+        return hist
+
+    def _reacquire_template(
+        self,
+        frame: np.ndarray,
+        template: np.ndarray,
+        last_xywh: tuple[float, float, float, float],
+        search_scale: float = 2.6,
+        min_score: float = 0.50,
+    ) -> tuple[float, float, float, float, float] | None:
+        """Multi-scale normalized template matching near the last known position to recover after drift."""
+        fh, fw = frame.shape[:2]
+        lx, ly, lw, lh = last_xywh
+        cx, cy = lx + lw * 0.5, ly + lh * 0.5
+        sw = max(lw * search_scale, 120.0)
+        sh = max(lh * search_scale, 120.0)
+        sx1 = max(0, int(cx - sw * 0.5))
+        sy1 = max(0, int(cy - sh * 0.5))
+        sx2 = min(fw, int(cx + sw * 0.5))
+        sy2 = min(fh, int(cy + sh * 0.5))
+        roi = frame[sy1:sy2, sx1:sx2]
+        if roi.size == 0:
+            return None
+        roi_g = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        tpl_g = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+        rh, rw = roi_g.shape[:2]
+
+        best: tuple[float, float, float, float, float] | None = None
+        for sc in (0.85, 1.0, 1.15):
+            tw = max(8, int(round(tpl_g.shape[1] * sc)))
+            th = max(8, int(round(tpl_g.shape[0] * sc)))
+            if tw >= rw or th >= rh:
+                continue
+            resized = cv2.resize(tpl_g, (tw, th), interpolation=cv2.INTER_AREA if sc < 1.0 else cv2.INTER_LINEAR)
+            res = cv2.matchTemplate(roi_g, resized, cv2.TM_CCOEFF_NORMED)
+            _min_v, max_v, _min_l, max_l = cv2.minMaxLoc(res)
+            if best is None or max_v > best[4]:
+                best = (float(sx1 + max_l[0]), float(sy1 + max_l[1]), float(tw), float(th), float(max_v))
+        if best is None or best[4] < min_score:
+            return None
+        return best
+
+    def _box_iou_xywh(self, a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+        ax1, ay1, aw, ah = a
+        bx1, by1, bw, bh = b
+        ax2, ay2 = ax1 + aw, ay1 + ah
+        bx2, by2 = bx1 + bw, by1 + bh
+        ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+        ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+        inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+        if inter <= 0.0:
+            return 0.0
+        return inter / max(1e-6, aw * ah + bw * bh - inter)
+
+    def track_and_learn(
+        self,
+        db: Session,
+        sample: TrainerSample,
+        *,
+        start_frame: int,
+        end_frame: int,
+        box: dict[str, Any],
+        label: str,
+        labels: list[str] | None = None,
+        note: str = "",
+        include_in_memory: bool = True,
+        tracker_type: str = "csrt",
+        step: int = 1,
+        max_tracked: int = 150,
+        refine_with_detector: bool = True,
+        username: str = "admin",
+    ) -> dict[str, Any]:
+        """Hybrid accurate visual tracker:
+        - Tuned CSRT (HOG + ColorNames + Segmentation) or KCF
+        - HSV histogram + template appearance drift guard & multi-scale re-acquisition
+        - Optional local YOLO/weapon detector snap to eliminate slow cumulative drift
+        - Saves every tracked frame + moving box directly into SQLite for memory & training.
+        """
+        if sample.media_type != "video":
+            raise ValueError("Object tracking requires a video sample.")
+        src = Path(sample.file_path)
+        if not src.exists():
+            raise FileNotFoundError(f"Sample file not found: {src}")
+
+        cap = cv2.VideoCapture(str(src))
+        if not cap.isOpened():
+            raise ValueError("Cannot open video file for tracking.")
+
+        try:
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            if total <= 0:
+                raise ValueError("Video has no readable frames.")
+
+            sf = max(0, min(total - 1, int(start_frame)))
+            ef = max(sf, min(total - 1, int(end_frame)))
+            ef = min(ef, sf + max(1, int(max_tracked)))
+            stride = max(1, int(step))
+
+            cap.set(cv2.CAP_PROP_POS_FRAMES, sf)
+            ok, first_frame = cap.read()
+            if not ok or first_frame is None:
+                raise ValueError(f"Could not read start frame #{sf}.")
+
+            fh, fw = first_frame.shape[:2]
+            x1 = max(0, min(fw - 2, int(round(float(box["x1"]) * fw))))
+            y1 = max(0, min(fh - 2, int(round(float(box["y1"]) * fh))))
+            x2 = max(x1 + 2, min(fw, int(round(float(box["x2"]) * fw))))
+            y2 = max(y1 + 2, min(fh, int(round(float(box["y2"]) * fh))))
+            bw, bh = x2 - x1, y2 - y1
+            if bw < 6 or bh < 6:
+                raise ValueError("Tracker box is too small. Draw a larger box around the object.")
+
+            tracker, used_name = self._create_opencv_tracker(tracker_type)
+            tracker.init(first_frame, (x1, y1, bw, bh))
+            seed_template = first_frame[y1:y2, x1:x2].copy()
+            seed_hist = self._crop_hsv_hist(first_frame, x1, y1, bw, bh)
+            last_xywh = (float(x1), float(y1), float(bw), float(bh))
+            reacquired_count = 0
+            snapped_count = 0
+
+            clean_lbl = (label or sample.primary_label or "object").strip().lower()
+            clean_labels = [str(l).strip().lower() for l in (labels or [clean_lbl]) if str(l).strip()]
+            if clean_lbl not in clean_labels:
+                clean_labels.insert(0, clean_lbl)
+
+            seed_box = {
+                "label": clean_lbl,
+                "x1": round(x1 / fw, 4),
+                "y1": round(y1 / fh, 4),
+                "x2": round(x2 / fw, 4),
+                "y2": round(y2 / fh, 4),
+                "source": "human",
+            }
+            seed_ann = self.upsert_taught_frame(
+                db,
+                sample,
+                sf,
+                note=note,
+                labels=clean_labels,
+                boxes=[seed_box],
+                is_negative=False,
+                include_in_memory=include_in_memory,
+                username=username,
+                preloaded_frame=(first_frame, round(sf / max(1e-3, fps), 3), round(fps, 3), total),
+            )
+            saved_frames = [self.serialize_annotation(seed_ann, include_image=False)]
+            last_frame = sf
+            lost_at_frame: int | None = None
+
+            for fi in range(sf + 1, ef + 1):
+                ok_r, fr = cap.read()
+                if not ok_r or fr is None:
+                    lost_at_frame = fi
+                    break
+
+                ok_t, tb = tracker.update(fr)
+                need_reacquire = not ok_t
+                tx, ty, tw, th = (0.0, 0.0, 0.0, 0.0)
+                if ok_t:
+                    tx, ty, tw, th = [float(v) for v in tb]
+                    if tw < 6.0 or th < 6.0 or (tx + tw) <= 1.0 or (ty + th) <= 1.0 or tx >= fw - 1 or ty >= fh - 1:
+                        need_reacquire = True
+                    elif seed_hist is not None:
+                        cur_hist = self._crop_hsv_hist(fr, int(tx), int(ty), int(tw), int(th))
+                        if cur_hist is not None:
+                            corr = float(cv2.compareHist(seed_hist, cur_hist, cv2.HISTCMP_CORREL))
+                            if corr < 0.25:
+                                need_reacquire = True
+
+                # Drift guard: try multi-scale template re-acquisition before giving up!
+                if need_reacquire:
+                    recovered = self._reacquire_template(fr, seed_template, last_xywh)
+                    if recovered is not None:
+                        tx, ty, tw, th, _sc = recovered
+                        tracker, used_name = self._create_opencv_tracker(tracker_type)
+                        rx1 = max(0, min(fw - 2, int(round(tx))))
+                        ry1 = max(0, min(fh - 2, int(round(ty))))
+                        rw = max(2, min(fw - rx1, int(round(tw))))
+                        rh = max(2, min(fh - ry1, int(round(th))))
+                        tracker.init(fr, (rx1, ry1, rw, rh))
+                        tx, ty, tw, th = float(rx1), float(ry1), float(rw), float(rh)
+                        reacquired_count += 1
+                    else:
+                        lost_at_frame = fi
+                        break
+
+                # Optional local detector snap to eliminate cumulative drift
+                source_tag = f"tracker:{used_name}"
+                if refine_with_detector and self.pm is not None and getattr(self.pm, "detector", None):
+                    try:
+                        dets = self.pm.detector.detect(fr)
+                        raw_ws: list[dict[str, Any]] = []
+                        if getattr(self.pm, "weapons", None):
+                            self.pm.weapons.detect(fr, dets, [], camera_id=-(800000 + sample.id), raw_out=raw_ws)
+                            self.pm.weapons.reset_camera(-(800000 + sample.id), reset_ids=True)
+                        best_iou = 0.0
+                        best_dxywh: tuple[float, float, float, float] | None = None
+                        for cand_lbl, cb in (
+                            [(d.class_name.lower(), d.bbox) for d in dets]
+                            + [(str(w.get("canonical_class") or w.get("class_name") or "").lower(), w.get("bbox") or []) for w in raw_ws]
+                        ):
+                            if len(cb) != 4:
+                                continue
+                            # Match exact label or broad weapon family
+                            if clean_lbl not in cand_lbl and cand_lbl not in clean_lbl:
+                                continue
+                            dx1, dy1, dx2, dy2 = [float(v) for v in cb]
+                            dxywh = (dx1, dy1, max(1.0, dx2 - dx1), max(1.0, dy2 - dy1))
+                            iou = self._box_iou_xywh((tx, ty, tw, th), dxywh)
+                            if iou >= 0.30 and iou > best_iou:
+                                best_iou = iou
+                                best_dxywh = dxywh
+                        if best_dxywh is not None:
+                            tx = 0.65 * best_dxywh[0] + 0.35 * tx
+                            ty = 0.65 * best_dxywh[1] + 0.35 * ty
+                            tw = 0.65 * best_dxywh[2] + 0.35 * tw
+                            th = 0.65 * best_dxywh[3] + 0.35 * th
+                            source_tag = f"tracker:{used_name}+det"
+                            snapped_count += 1
+                    except Exception:
+                        pass
+
+                nx1 = max(0.0, min(1.0, tx / fw))
+                ny1 = max(0.0, min(1.0, ty / fh))
+                nx2 = max(0.0, min(1.0, (tx + tw) / fw))
+                ny2 = max(0.0, min(1.0, (ty + th) / fh))
+                if nx2 - nx1 < 0.01 or ny2 - ny1 < 0.01:
+                    lost_at_frame = fi
+                    break
+
+                last_xywh = (tx, ty, tw, th)
+                last_frame = fi
+                if (fi - sf) % stride == 0 or fi == ef:
+                    t_box = {
+                        "label": clean_lbl,
+                        "x1": round(nx1, 4),
+                        "y1": round(ny1, 4),
+                        "x2": round(nx2, 4),
+                        "y2": round(ny2, 4),
+                        "source": source_tag,
+                    }
+                    ann = self.upsert_taught_frame(
+                        db,
+                        sample,
+                        fi,
+                        note=note,
+                        labels=clean_labels,
+                        boxes=[t_box],
+                        is_negative=False,
+                        include_in_memory=include_in_memory,
+                        username=username,
+                        preloaded_frame=(fr, round(fi / max(1e-3, fps), 3), round(fps, 3), total),
+                    )
+                    saved_frames.append(self.serialize_annotation(ann, include_image=False))
+
+            return {
+                "tracker_used": used_name,
+                "start_frame": sf,
+                "last_frame": last_frame,
+                "lost_at_frame": lost_at_frame,
+                "tracked_count": len(saved_frames),
+                "reacquired_count": reacquired_count,
+                "snapped_count": snapped_count,
+                "frames": saved_frames,
+            }
+        finally:
+            cap.release()
+
+    def interpolate_boxes(
+        self,
+        db: Session,
+        sample: TrainerSample,
+        *,
+        start_frame: int,
+        end_frame: int,
+        start_box: dict[str, Any],
+        end_box: dict[str, Any],
+        label: str,
+        labels: list[str] | None = None,
+        note: str = "",
+        include_in_memory: bool = True,
+        username: str = "admin",
+        max_frames: int = 200,
+    ) -> dict[str, Any]:
+        """Smoothly interpolate bounding box coordinates between two human keyframes (drift-free)."""
+        if start_frame > end_frame:
+            start_frame, end_frame = end_frame, start_frame
+            start_box, end_box = end_box, start_box
+        span = end_frame - start_frame
+        if span <= 0:
+            raise ValueError("Start and end frame must be different for interpolation.")
+        if span > max_frames:
+            end_frame = start_frame + max_frames
+            span = max_frames
+
+        cap = None
+        fps = 1.0
+        total = 1
+        src = Path(sample.file_path)
+        if sample.media_type == "video" and src.exists():
+            cap = cv2.VideoCapture(str(src))
+            if cap.isOpened():
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+                total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            else:
+                cap.release()
+                cap = None
+
+        clean_lbl = (label or sample.primary_label or "object").strip().lower()
+        clean_labels = [str(l).strip().lower() for l in (labels or [clean_lbl]) if str(l).strip()]
+        if clean_lbl not in clean_labels:
+            clean_labels.insert(0, clean_lbl)
+
+        saved: list[dict[str, Any]] = []
+        try:
+            for fi in range(start_frame, end_frame + 1):
+                t = (fi - start_frame) / max(1, span)
+                ibox = {
+                    "label": clean_lbl,
+                    "x1": round(float(start_box["x1"]) + t * (float(end_box["x1"]) - float(start_box["x1"])), 4),
+                    "y1": round(float(start_box["y1"]) + t * (float(end_box["y1"]) - float(start_box["y1"])), 4),
+                    "x2": round(float(start_box["x2"]) + t * (float(end_box["x2"]) - float(start_box["x2"])), 4),
+                    "y2": round(float(start_box["y2"]) + t * (float(end_box["y2"]) - float(start_box["y2"])), 4),
+                    "source": "human" if fi in (start_frame, end_frame) else "interpolated",
+                }
+                preloaded = None
+                if cap is not None and total > 0:
+                    clamped = max(0, min(total - 1, fi))
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, clamped)
+                    ok, fr = cap.read()
+                    if ok and fr is not None:
+                        preloaded = (fr, round(clamped / max(1e-3, fps), 3), round(fps, 3), total)
+                ann = self.upsert_taught_frame(
+                    db,
+                    sample,
+                    fi,
+                    note=note,
+                    labels=clean_labels,
+                    boxes=[ibox],
+                    is_negative=False,
+                    include_in_memory=include_in_memory,
+                    username=username,
+                    preloaded_frame=preloaded,
+                )
+                saved.append(self.serialize_annotation(ann, include_image=False))
+        finally:
+            if cap is not None:
+                cap.release()
+        return {
+            "start_frame": start_frame,
+            "end_frame": end_frame,
+            "interpolated_count": len(saved),
+            "frames": saved,
+        }
+
+    # ── 3-Tier Test Engine (Exact Hash | Frame Similarity | AI Estimate) ──
+    def test_media_against_trainer(
+        self,
+        db: Session,
+        file_path: Path,
+        filename: str,
+        *,
+        use_gemini: bool = True,
+        similarity_threshold: float = 0.80,
+        max_sample_frames: int = 16,
+    ) -> dict[str, Any]:
+        """Test an uploaded video/image against taught notes with strict honesty labelling:
+
+        1. exact_hash_match -> 'From your saved notes' (is_fresh_detection=False)
+        2. similarity_match -> 'From your saved notes (matched by frame similarity)' (is_fresh_detection=False)
+        3. ai_estimate      -> 'AI estimate' using top similar saved frames as Gemini refs + local detector
+                               (is_fresh_detection=True; says 'not sure' when unsure or Gemini unavailable)
+        """
+        if not file_path.exists() or file_path.stat().st_size == 0:
+            raise ValueError("Uploaded test file is missing or empty.")
+
+        test_sha = compute_sha256(file_path)
+        ext = file_path.suffix.lower()
+        is_image = ext in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+        # ── TIER 1: EXACT FILE HASH MATCH ──
+        exact_rows = (
+            db.query(TrainerFrameAnnotation)
+            .filter(TrainerFrameAnnotation.file_sha256 == test_sha, TrainerFrameAnnotation.approved.is_(True))
+            .order_by(TrainerFrameAnnotation.frame_idx.asc())
+            .all()
+        )
+        if exact_rows:
+            sample = exact_rows[0].sample
+            return {
+                "mode": "exact_hash_match",
+                "source_label": "From your saved notes",
+                "is_fresh_detection": False,
+                "filename": filename,
+                "file_sha256": test_sha,
+                "matched_sample_id": sample.id if sample else None,
+                "matched_sample_name": sample.filename if sample else None,
+                "overall_details": sample.description if sample else "",
+                "primary_label": sample.primary_label if sample else exact_rows[0].label,
+                "match_score": 1.0,
+                "entries": [
+                    {
+                        "frame_idx": r.frame_idx,
+                        "time_s": r.time_s,
+                        "labels": list(r.labels_json or [r.label]),
+                        "note": r.note or "",
+                        "boxes": list(r.approved_boxes_json or []),
+                        "is_negative": r.is_negative,
+                        "match_score": 1.0,
+                        "image_data_url": _encode_file_data_url(Path(r.image_path), max_dim=320),
+                    }
+                    for r in exact_rows
+                ],
+                "references_used": [],
+                "gemini_status": "skipped (exact saved notes)",
+            }
+
+        # Sample frames from the test video/image
+        sampled: list[tuple[int, float, np.ndarray]] = []
+        if is_image:
+            img = cv2.imread(str(file_path))
+            if img is None:
+                raise ValueError("Cannot decode test image.")
+            sampled.append((0, 0.0, img))
+        else:
+            cap = cv2.VideoCapture(str(file_path))
+            if not cap.isOpened():
+                raise ValueError("Cannot open test video.")
+            try:
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+                total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                if total <= 0:
+                    raise ValueError("Test video contains no readable frames.")
+                idxs = sorted({int(i) for i in np.linspace(0, total - 1, num=min(max_sample_frames, total), dtype=int)})
+                for fi in idxs:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, fi)
+                    ok, fr = cap.read()
+                    if ok and fr is not None:
+                        sampled.append((fi, round(fi / max(1e-3, fps), 2), fr))
+            finally:
+                cap.release()
+
+        if not sampled:
+            raise ValueError("No readable frames extracted from test file.")
+
+        # Load taught frames with fingerprints from SQLite
+        taught = (
+            db.query(TrainerFrameAnnotation)
+            .filter(TrainerFrameAnnotation.approved.is_(True))
+            .all()
+        )
+        taught_with_fp: list[tuple[TrainerFrameAnnotation, dict[str, Any]]] = []
+        for a in taught:
+            fp = a.fingerprint_json
+            if not fp and Path(a.image_path).exists():
+                im = cv2.imread(str(a.image_path))
+                if im is not None:
+                    fp = compute_frame_fingerprint(im)
+                    a.fingerprint_json = fp
+            if fp:
+                taught_with_fp.append((a, fp))
+        if taught_with_fp:
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+
+        # Score every sampled test frame against saved taught frames
+        per_frame_matches: list[dict[str, Any]] = []
+        best_overall_by_ann: dict[int, tuple[float, TrainerFrameAnnotation, int, float]] = {}
+        for t_fi, t_s, t_frame in sampled:
+            t_fp = compute_frame_fingerprint(t_frame)
+            best_sim = 0.0
+            best_ann: TrainerFrameAnnotation | None = None
+            for ann, a_fp in taught_with_fp:
+                sim = frame_similarity(t_fp, a_fp)
+                if sim > best_sim:
+                    best_sim = sim
+                    best_ann = ann
+                prev = best_overall_by_ann.get(ann.id)
+                if prev is None or sim > prev[0]:
+                    best_overall_by_ann[ann.id] = (sim, ann, t_fi, t_s)
+            if best_ann is not None:
+                per_frame_matches.append({
+                    "test_frame_idx": t_fi,
+                    "test_time_s": t_s,
+                    "saved_sample_id": best_ann.sample_id,
+                    "saved_frame_idx": best_ann.frame_idx,
+                    "saved_time_s": best_ann.time_s,
+                    "labels": list(best_ann.labels_json or [best_ann.label]),
+                    "note": best_ann.note or "",
+                    "boxes": list(best_ann.approved_boxes_json or []),
+                    "is_negative": best_ann.is_negative,
+                    "match_score": best_sim,
+                    "image_data_url": _encode_cv_data_url(t_frame, max_dim=320, quality=72),
+                })
+
+        # ── TIER 2: SIMILARITY MATCH (RE-ENCODED OR TRIMMED COPY) ──
+        strong = [m for m in per_frame_matches if m["match_score"] >= similarity_threshold]
+        # Require either >= 2 strong frame matches or a single very strong match (>= 0.88) for image/short clip
+        is_copy_match = (len(strong) >= 2 and (len(strong) / max(1, len(per_frame_matches))) >= 0.30) or (
+            len(per_frame_matches) == 1 and len(strong) == 1 and strong[0]["match_score"] >= 0.88
+        )
+        if is_copy_match:
+            avg_score = round(sum(m["match_score"] for m in strong) / len(strong), 4)
+            # Pick dominant saved sample
+            dom_sid = Counter(m["saved_sample_id"] for m in strong).most_common(1)[0][0]
+            dom_sample = db.query(TrainerSample).filter(TrainerSample.id == dom_sid).first()
+            return {
+                "mode": "similarity_match",
+                "source_label": "From your saved notes (matched by frame similarity)",
+                "is_fresh_detection": False,
+                "filename": filename,
+                "file_sha256": test_sha,
+                "matched_sample_id": dom_sid,
+                "matched_sample_name": dom_sample.filename if dom_sample else None,
+                "overall_details": dom_sample.description if dom_sample else "",
+                "primary_label": dom_sample.primary_label if dom_sample else (strong[0]["labels"][0] if strong[0]["labels"] else "unknown"),
+                "match_score": avg_score,
+                "matched_frames_count": len(strong),
+                "total_sampled_frames": len(per_frame_matches),
+                "entries": strong,
+                "references_used": [],
+                "gemini_status": "skipped (matched saved copy)",
+            }
+
+        # ── TIER 3: NEW VIDEO -> AI ESTIMATE (MOST SIMILAR REFS + LOCAL + GEMINI) ──
+        ranked_refs = sorted(best_overall_by_ann.values(), key=lambda x: x[0], reverse=True)[:3]
+        references_used: list[dict[str, Any]] = []
+        ref_parts: list[Any] = []
+        from google.genai import types
+
+        for sim, ann, _tfi, _ts in ranked_refs:
+            lbls = list(ann.labels_json or [ann.label])
+            references_used.append({
+                "annotation_id": ann.id,
+                "sample_id": ann.sample_id,
+                "sample_name": ann.sample.filename if ann.sample else f"sample #{ann.sample_id}",
+                "saved_frame_idx": ann.frame_idx,
+                "saved_time_s": ann.time_s,
+                "labels": lbls,
+                "note": ann.note or "",
+                "match_score": sim,
+                "image_data_url": _encode_file_data_url(Path(ann.image_path), max_dim=280),
+            })
+            if Path(ann.image_path).exists():
+                rim = cv2.imread(str(ann.image_path))
+                if rim is not None:
+                    rim = _blur_faces(rim)
+                    ok, buf = cv2.imencode(".jpg", cv2.resize(rim, (min(512, rim.shape[1]), int(rim.shape[0] * min(1.0, 512 / max(1, rim.shape[1]))))), [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+                    if ok:
+                        ref_parts.append(f"[Reference saved frame: labels={lbls}, note='{(ann.note or '')[:160]}', sim={sim:.2f}]")
+                        ref_parts.append(types.Part.from_bytes(data=buf.tobytes(), mime_type="image/jpeg"))
+
+        # Run local detector on sampled frames
+        local_hits: Counter[str] = Counter()
+        local_max_conf: dict[str, float] = {}
+        if self.pm and getattr(self.pm, "detector", None):
+            for fi, _ts, fr in sampled[:6]:
+                try:
+                    dets = self.pm.detector.detect(fr)
+                    for d in dets:
+                        cn = d.class_name.lower()
+                        local_hits[cn] += 1
+                        local_max_conf[cn] = max(local_max_conf.get(cn, 0.0), float(d.confidence))
+                    if getattr(self.pm, "weapons", None):
+                        raw_ws: list[dict[str, Any]] = []
+                        self.pm.weapons.detect(fr, dets, [], camera_id=-(900000 + fi), raw_out=raw_ws)
+                        self.pm.weapons.reset_camera(-(900000 + fi), reset_ids=True)
+                        for w in raw_ws:
+                            cn = str(w.get("canonical_class") or w.get("class_name") or "").lower()
+                            if cn:
+                                local_hits[cn] += 1
+                                local_max_conf[cn] = max(local_max_conf.get(cn, 0.0), float(w.get("confidence", 0.0)))
+                except Exception:
+                    pass
+
+        local_summary = [
+            {"label": k, "hits": v, "max_confidence": round(local_max_conf.get(k, 0.0), 3)}
+            for k, v in local_hits.most_common(6)
+        ]
+
+        # Optional Gemini call via single centralized gateway (<= 2 requests max)
+        gemini_status = "skipped"
+        ai_verdict = "not sure"
+        ai_confidence = 0.0
+        ai_labels: list[str] = []
+        ai_reason = "No clear evidence yet."
+        unsure = True
+
+        if use_gemini:
+            gw = getattr(getattr(self.pm, "gemini_verifier", None), "gateway", None)
+            if gw is None:
+                from app.services.gemini_gateway import gemini_gateway as gw
+            test_parts: list[Any] = []
+            for fi, ts, fr in sampled[:4]:
+                proc = _blur_faces(fr)
+                ok, buf = cv2.imencode(".jpg", proc, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+                if ok:
+                    test_parts.append(f"[Test video frame #{fi} t={ts:.2f}s]")
+                    test_parts.append(types.Part.from_bytes(data=buf.tobytes(), mime_type="image/jpeg"))
+            prompt = (
+                "You are analyzing a NEW unseen test video/image using the user's most similar saved reference frames.\n"
+                f"Local detector summary: {json.dumps(local_summary)}\n"
+                "Rules:\n"
+                "- Do NOT assume the test video is the same event as the references — compare carefully.\n"
+                "- If unsure, blurry, occluded, or ambiguous, set unsure=true and verdict='not sure'.\n"
+                "- Do NOT identify individuals or infer demographics.\n"
+                "- Return strictly valid JSON matching the schema."
+            )
+            gw_res = gw.generate_json(
+                purpose="trainer_test_estimate",
+                contents=[prompt] + ref_parts + test_parts,
+                response_schema=TrainerTestEstimateSchema,
+                max_requests=2,
+                allow_retry=True,
+            )
+            if gw_res.ok:
+                parsed = TrainerTestEstimateSchema.model_validate_json(gw_res.text)
+                gemini_status = "completed"
+                ai_confidence = round(float(parsed.confidence), 3)
+                unsure = bool(parsed.unsure or ai_confidence < 0.50 or "not sure" in parsed.verdict.lower())
+                ai_verdict = "not sure" if unsure else parsed.verdict
+                ai_labels = parsed.labels
+                ai_reason = parsed.reason
+            else:
+                gemini_status = f"unavailable ({gw_res.reason})"
+                unsure = True
+                ai_verdict = "not sure"
+                ai_reason = f"Local models only — {gw_res.reason}"
+        else:
+            gemini_status = "disabled"
+            unsure = True
+            ai_verdict = "not sure"
+            ai_reason = "Local models only (Gemini disabled)."
+
+        return {
+            "mode": "ai_estimate",
+            "source_label": "AI estimate",
+            "is_fresh_detection": True,
+            "filename": filename,
+            "file_sha256": test_sha,
+            "match_score": ranked_refs[0][0] if ranked_refs else 0.0,
+            "verdict": ai_verdict,
+            "unsure": unsure,
+            "confidence": ai_confidence,
+            "labels": ai_labels,
+            "reason": ai_reason,
+            "local_summary": local_summary,
+            "references_used": references_used,
+            "entries": [],
+            "gemini_status": gemini_status,
         }
 
     # ── B) Dataset Builder (Approved Only, Negatives Included, Split by Video!) ──

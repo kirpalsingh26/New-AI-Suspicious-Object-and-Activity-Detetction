@@ -19,7 +19,9 @@ from app.services.audit import log_audit
 from app.services.pipeline import pipeline_manager
 from app.services.trainer import (
     NEGATIVE_LABELS,
+    TRAINER_DIR,
     UPLOADS_DIR,
+    _encode_cv_data_url,
     _encode_file_data_url,
     _ensure_dirs,
     compute_sha256,
@@ -42,6 +44,9 @@ def _serialize_sample(s: TrainerSample) -> dict[str, Any]:
         "description": s.description,
         "time_ranges": s.time_ranges_json or [],
         "duration_s": s.duration_s,
+        "fps": s.fps,
+        "total_video_frames": s.total_video_frames,
+        "file_sha256": s.file_sha256,
         "width": s.width,
         "height": s.height,
         "is_negative": s.is_negative,
@@ -119,7 +124,7 @@ def upload_sample(
     with dest.open("wb") as out:
         shutil.copyfileobj(file.file, out)
 
-    width, height, duration_s = 0, 0, 0.0
+    width, height, duration_s, fps_val, total_frames = 0, 0, 0.0, 1.0, 1
     if media_type == "image":
         img = cv2.imread(str(dest))
         if img is None:
@@ -131,11 +136,11 @@ def upload_sample(
         if not cap.isOpened():
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail="Could not open uploaded video.")
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-        frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps_val = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-        duration_s = round(frames / max(1e-3, fps), 2)
+        duration_s = round(total_frames / max(1e-3, fps_val), 2)
         cap.release()
 
     lbl = primary_label.strip().lower() or "normal"
@@ -150,6 +155,8 @@ def upload_sample(
         description=description.strip(),
         time_ranges_json=parsed_ranges,
         duration_s=duration_s,
+        fps=round(fps_val, 3),
+        total_video_frames=total_frames,
         width=width,
         height=height,
         is_negative=neg_flag,
@@ -196,7 +203,12 @@ def suggest_sample_frames(
 
 
 @router.get("/samples/{sample_id}/frames")
-def list_sample_frames(sample_id: int, _: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_sample_frames(
+    sample_id: int,
+    include_images: bool = Query(default=True),
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     s = db.query(TrainerSample).filter(TrainerSample.id == sample_id).first()
     if not s:
         raise HTTPException(status_code=404, detail="Sample not found")
@@ -206,7 +218,262 @@ def list_sample_frames(sample_id: int, _: User = Depends(get_current_user), db: 
         .order_by(TrainerFrameAnnotation.frame_idx.asc())
         .all()
     )
-    return [pipeline_manager.trainer.serialize_annotation(a, include_image=True) for a in anns]
+    return [pipeline_manager.trainer.serialize_annotation(a, include_image=include_images) for a in anns]
+
+
+@router.get("/samples/{sample_id}/video-frame")
+def get_sample_video_frame(
+    sample_id: int,
+    frame_idx: int = Query(default=0, ge=0),
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    s = db.query(TrainerSample).filter(TrainerSample.id == sample_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Sample not found")
+    try:
+        frame, t_s, fps, total = pipeline_manager.trainer.extract_sample_frame(s, frame_idx)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    clamped = max(0, min(total - 1, frame_idx)) if total > 0 else 0
+    ann = (
+        db.query(TrainerFrameAnnotation)
+        .filter(TrainerFrameAnnotation.sample_id == sample_id, TrainerFrameAnnotation.frame_idx == clamped)
+        .first()
+    )
+    return {
+        "sample_id": sample_id,
+        "file_sha256": s.file_sha256,
+        "frame_idx": clamped,
+        "time_s": t_s,
+        "fps": fps,
+        "total_frames": total,
+        "image_data_url": _encode_cv_data_url(frame, max_dim=880, quality=84),
+        "saved": pipeline_manager.trainer.serialize_annotation(ann, include_image=False) if ann else None,
+    }
+
+
+class TeachFrameRequest(BaseModel):
+    note: str = ""
+    labels: list[str] = Field(default_factory=list)
+    boxes: list[dict[str, Any]] = Field(default_factory=list)
+    is_negative: bool = False
+    include_in_memory: bool = True
+
+
+@router.put("/samples/{sample_id}/frames/{frame_idx}")
+def save_taught_frame(
+    sample_id: int,
+    frame_idx: int,
+    payload: TeachFrameRequest,
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    s = db.query(TrainerSample).filter(TrainerSample.id == sample_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Sample not found")
+    try:
+        ann = pipeline_manager.trainer.upsert_taught_frame(
+            db,
+            s,
+            frame_idx,
+            note=payload.note,
+            labels=payload.labels,
+            boxes=payload.boxes,
+            is_negative=payload.is_negative,
+            include_in_memory=payload.include_in_memory,
+            username=user.username,
+        )
+        return pipeline_manager.trainer.serialize_annotation(ann, include_image=False)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/samples/{sample_id}/frames/{frame_idx}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_taught_frame(
+    sample_id: int,
+    frame_idx: int,
+    _: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    ok = pipeline_manager.trainer.delete_taught_frame(db, sample_id, frame_idx)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Taught frame not found")
+
+
+class ApplyRangeRequest(BaseModel):
+    start_frame: int = Field(ge=0)
+    end_frame: int = Field(ge=0)
+    step: int = Field(default=1, ge=1, le=120)
+    note: str = ""
+    labels: list[str] = Field(default_factory=list)
+    boxes: list[dict[str, Any]] = Field(default_factory=list)
+    is_negative: bool = False
+    include_in_memory: bool = True
+    skip_existing: bool = False
+
+
+@router.post("/samples/{sample_id}/frames/apply-range")
+def apply_taught_range(
+    sample_id: int,
+    payload: ApplyRangeRequest,
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    s = db.query(TrainerSample).filter(TrainerSample.id == sample_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Sample not found")
+    try:
+        saved = pipeline_manager.trainer.apply_to_range(
+            db,
+            s,
+            start_frame=payload.start_frame,
+            end_frame=payload.end_frame,
+            step=payload.step,
+            note=payload.note,
+            labels=payload.labels,
+            boxes=payload.boxes,
+            is_negative=payload.is_negative,
+            include_in_memory=payload.include_in_memory,
+            username=user.username,
+            skip_existing=payload.skip_existing,
+        )
+        return {"saved_count": len(saved), "frames": saved}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/samples/{sample_id}/frames/{frame_idx}/copy-previous")
+def copy_previous_taught_frame(
+    sample_id: int,
+    frame_idx: int,
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    s = db.query(TrainerSample).filter(TrainerSample.id == sample_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Sample not found")
+    ann = pipeline_manager.trainer.copy_previous_frame(db, s, frame_idx, username=user.username)
+    if ann is None:
+        raise HTTPException(status_code=404, detail="No earlier saved frame found to copy from.")
+    return pipeline_manager.trainer.serialize_annotation(ann, include_image=False)
+
+
+class TrackAndLearnRequest(BaseModel):
+    start_frame: int = Field(ge=0)
+    end_frame: int = Field(ge=0)
+    box: dict[str, Any]
+    label: str
+    labels: list[str] = Field(default_factory=list)
+    note: str = ""
+    include_in_memory: bool = True
+    tracker_type: str = Field(default="csrt", pattern="^(csrt|kcf|mil)$")
+    step: int = Field(default=1, ge=1, le=30)
+    refine_with_detector: bool = True
+
+
+@router.post("/samples/{sample_id}/track-and-learn")
+def track_and_learn_endpoint(
+    sample_id: int,
+    payload: TrackAndLearnRequest,
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    s = db.query(TrainerSample).filter(TrainerSample.id == sample_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Sample not found")
+    try:
+        return pipeline_manager.trainer.track_and_learn(
+            db,
+            s,
+            start_frame=payload.start_frame,
+            end_frame=payload.end_frame,
+            box=payload.box,
+            label=payload.label,
+            labels=payload.labels,
+            note=payload.note,
+            include_in_memory=payload.include_in_memory,
+            tracker_type=payload.tracker_type,
+            step=payload.step,
+            refine_with_detector=payload.refine_with_detector,
+            username=user.username,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class InterpolateBoxesRequest(BaseModel):
+    start_frame: int = Field(ge=0)
+    end_frame: int = Field(ge=0)
+    start_box: dict[str, Any]
+    end_box: dict[str, Any]
+    label: str
+    labels: list[str] = Field(default_factory=list)
+    note: str = ""
+    include_in_memory: bool = True
+
+
+@router.post("/samples/{sample_id}/interpolate-boxes")
+def interpolate_boxes_endpoint(
+    sample_id: int,
+    payload: InterpolateBoxesRequest,
+    user: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    s = db.query(TrainerSample).filter(TrainerSample.id == sample_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Sample not found")
+    try:
+        return pipeline_manager.trainer.interpolate_boxes(
+            db,
+            s,
+            start_frame=payload.start_frame,
+            end_frame=payload.end_frame,
+            start_box=payload.start_box,
+            end_box=payload.end_box,
+            label=payload.label,
+            labels=payload.labels,
+            note=payload.note,
+            include_in_memory=payload.include_in_memory,
+            username=user.username,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/test")
+def test_against_trainer(
+    file: UploadFile = File(...),
+    use_gemini: bool = Query(default=True),
+    similarity_threshold: float = Query(default=0.80, ge=0.5, le=0.99),
+    _: User = Depends(require_roles("admin", "operator")),
+    db: Session = Depends(get_db),
+):
+    ext = Path(file.filename or "test.mp4").suffix.lower()
+    if ext not in VIDEO_EXTS and ext not in IMAGE_EXTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported file extension: {ext}")
+    _ensure_dirs()
+    tmp_dir = TRAINER_DIR / "test_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    dest = tmp_dir / f"{uuid.uuid4().hex}{ext}"
+    with dest.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+    try:
+        return pipeline_manager.trainer.test_media_against_trainer(
+            db,
+            file_path=dest,
+            filename=file.filename or dest.name,
+            use_gemini=use_gemini,
+            similarity_threshold=similarity_threshold,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        try:
+            dest.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 class BoxItem(BaseModel):

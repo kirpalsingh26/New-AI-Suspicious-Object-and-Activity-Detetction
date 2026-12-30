@@ -131,3 +131,74 @@
 ::-webkit-scrollbar-thumb:hover {
   background: var(--color-ink-secondary);
 }
+
+/* Custom studio timeline scrubber */
+input[type="range"].studio-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  margin: 0;
+  width: 100%;
+  height: 24px;
+  cursor: pointer;
+}
+
+input[type="range"].studio-scrubber:focus {
+  outline: none;
+}
+
+input[type="range"].studio-scrubber::-webkit-slider-runnable-track {
+  height: 8px;
+  background: transparent;
+  border-radius: 9999px;
+}
+
+input[type="range"].studio-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 2.5px solid var(--color-accent);
+  box-shadow: 0 1px 4px rgba(43, 42, 39, 0.25), 0 0 0 2px rgba(255, 255, 255, 0.8);
+  transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
+}
+
+input[type="range"].studio-scrubber:hover::-webkit-slider-thumb {
+  transform: scale(1.12);
+  border-color: var(--color-accent-hover);
+  box-shadow: 0 2px 8px rgba(169, 79, 48, 0.32), 0 0 0 4px rgba(169, 79, 48, 0.14);
+}
+
+input[type="range"].studio-scrubber:active::-webkit-slider-thumb {
+  transform: scale(1.18);
+  box-shadow: 0 2px 10px rgba(169, 79, 48, 0.4), 0 0 0 5px rgba(169, 79, 48, 0.18);
+}
+
+input[type="range"].studio-scrubber:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(169, 79, 48, 0.28);
+}
+
+input[type="range"].studio-scrubber::-moz-range-track {
+  height: 8px;
+  background: transparent;
+  border-radius: 9999px;
+}
+
+input[type="range"].studio-scrubber::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 2.5px solid var(--color-accent);
+  box-shadow: 0 1px 4px rgba(43, 42, 39, 0.25);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+input[type="range"].studio-scrubber:hover::-moz-range-thumb {
+  transform: scale(1.12);
+  border-color: var(--color-accent-hover);
+  box-shadow: 0 2px 8px rgba(169, 79, 48, 0.32), 0 0 0 4px rgba(169, 79, 48, 0.14);
+}
